@@ -2,8 +2,8 @@
 
 ## High-Level Architecture
                          ┌─────────────────────┐
-                         │ Experiment Controller│
-                         │ / Configuration      │
+                         │Experiment Controller│
+                         │ /Configuration      │
                          └──────────┬──────────┘
                                     │
                                     ▼
