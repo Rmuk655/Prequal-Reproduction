@@ -1,6 +1,23 @@
 # Prequal-Reproduction
 
-## High-Level Architecture
+## Note to contributors
+
+This repository is for maintaining the code for the Computer Networks Course Project.
+We have decided to implement a novel load balancing policy from nsdi24, Prequal.
+
+`docs/` folder contains notes and some documentation on prequal.
+Contributors can edit and maintain these notes to share observations and changes.
+
+`docs/prequal-notes.md` contain all the notes related to info from perqual paper contributors write, and other important info.
+`docs/architecture.md` discuss the architecture the contributors are building. Help each contributor keep track of what the other are building.
+
+### Work split
+
+Tentative
+Hari -> Client side workload generation, Probing system
+Krishnan -> Antagonist workload, Server side latency and RIF measurements
+
+## High-Level Architecture (AI)
 ```text
                     ┌──────────────────────────────────────┐
                     │         Experiment Controller        │
@@ -71,7 +88,7 @@
                     └─────────────────────────────────┘
 ```
 
-## Project Structure
+## Project Structure (AI)
 
 All files below exist as empty placeholders; we fill them in as we build each component.
 C++17 + CMake for the system, Python for experiment orchestration and analysis.
