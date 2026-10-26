@@ -16,6 +16,11 @@ Tentative
 Hari -> Client side workload generation, Probing system (almost done)
 Krishnan -> Antagonist workload, Server side latency and RIF measurements, Load balancer (router and selection policies)
 
+### Scope
+
+- In scope: Prequal in async and sync probing modes (compared), idle-time probing, `RIF++` on selection, reuse budget `b_reuse` (formula in `docs/prequal-notes.md`), baselines random / round_robin / wrr / least_loaded / ll_po2c.
+- Optional (only if time permits): Linear, C3 and Yarp-Po2C baselines from paper Fig 7, and the Linear-lambda sweep (Fig 10).
+
 ## High-Level Architecture (AI)
 ```text
                     ┌──────────────────────────────────────┐
@@ -43,12 +48,12 @@ Krishnan -> Antagonist workload, Server side latency and RIF measurements, Load 
 │ │                                                              │ │
 │ │ ┌──────────────┐ ┌───────────────┐ ┌────────────────────┐    │ │
 │ │ │ Server State │ │  Probe Pool   │ │   Probe Manager    │    │ │
-│ │ │ client-local │ │ max 16 probes │ │ async probes,      │    │ │
-│ │ │ RIF, health  │ │ reuse, expire │ │ random targets     │    │ │
+│ │ │ client-local │ │ max 16 probes │ │ async + sync probes│    │ │
+│ │ │ RIF, health  │ │ reuse, expire │ │ random targets,    │    │ │
 │ │ └──────────────┘ └───────────────┘ └────────────────────┘    │ │
 │ │                                                              │ │
-│ │ select() reads the pool and never waits on the network;      │ │
-│ │ probe replies are folded into the pool as they arrive        │ │
+│ │ async: select() reads the pool, never waits on the network;  │ │
+│ │ sync: probes sent per query, select on d-1 replies/timeout   │ │
 │ └──────────────────────────────────────────────────────────────┘ │
 └───────────────────────┬─────────────────────────┬────────────────┘
                         │ work channel            │ probe channel

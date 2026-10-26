@@ -23,8 +23,22 @@ Config metrics (probing)
 - r_probe : Num of probes per query (power of d. This is d val)
 - r_remove : Num of probes removed per query
 - Q_rif : Quantile val of estimated RIF distribution
-- delta : For calculating `b_reuse` from formula 
+- delta : For calculating `b_reuse`: `b_reuse = max(1, (1 + delta) / ((1 - pool_size/no_replicas) * r_probe - r_remove))`, randomly rounded to floor/ceil. Paper uses delta = 1
 - pool_size : default 16
+- max_probe_age : probes older than this are removed (paper: 1s)
+- max_idle_time : issue probes if no query arrived for this long (idle probing)
+- probe_mode : `async` or `sync` (both in scope, compared in experiments)
+- probe_timeout : sync mode only, wait at most this long for d-1 probe replies (paper: 1-3ms)
+
+## Load balancer behaviours that must exist
+- Idle probing: probe_manager issues probes after `max_idle_time` without queries
+- `RIF++`: after selecting a replica, increment the RIF of that replica's pooled probe (latency unchanged)
+- Sync mode: on each query send `r_probe` probes to random replicas, select once d-1 replies arrive (or `probe_timeout`), fall back to random if too few replies
+- Async mode: select from the pool, never block on the network
+
+## Baseline policies
+Required: random, round_robin, wrr, least_loaded, ll_po2c, prequal (async and sync).
+Optional, add only if time permits (paper Fig 7 also compares these): Linear, C3, Yarp-Po2C. Currently out of scope.
 
 ## Data structures
 
