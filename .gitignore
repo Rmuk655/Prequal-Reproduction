@@ -1,6 +1,11 @@
 # dir
 build
 .cache
+.claude/
+.graphify/
+graphify-out/
+.vscode/
+.tools/
 
 # files
 TODO.md
