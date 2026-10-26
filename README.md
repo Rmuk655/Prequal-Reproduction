@@ -2,8 +2,7 @@
 
 ## Note to contributors
 
-This repository is for maintaining the code for the Computer Networks Course Project.
-We have decided to implement a novel load balancing policy from nsdi24, Prequal.
+This repository is a C++ reproduction of Prequal, the load balancing policy from NSDI '24, with an experimental extension.
 
 `docs/` folder contains notes and some documentation on prequal.
 Contributors can edit and maintain these notes to share observations and changes.
@@ -202,8 +201,7 @@ mini_prequal/
 │   ├── prequal-notes.md
 │   ├── protocol.md
 │   ├── experiments.md
-│   ├── paper/                 # NSDI'24 Prequal paper + slides
-│   └── course/                # project orientation
+│   └── paper/                 # NSDI'24 Prequal paper + slides
 │
 └── results/
     └── .gitkeep
