@@ -1,10 +1,14 @@
-#include "transport.h"
+#include <transport.h>
 
+#include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <cstring>
+#include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -32,7 +36,61 @@ namespace transport {
     return true;
   }
 
+  std::unique_ptr<Connection> Transport::connect_timeout(const Endpoint& ep, int timeout_ms,
+                                                         int cancel_fd) {
+    (void)timeout_ms;
+    (void)cancel_fd;
+    return connect(ep);
+  }
+
   namespace {
+
+    using SteadyClock = std::chrono::steady_clock;
+
+    bool set_nonblocking(int fd, bool on) {
+      int flags = ::fcntl(fd, F_GETFL, 0);
+      if (flags < 0) return false;
+      flags = on ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+      return ::fcntl(fd, F_SETFL, flags) == 0;
+    }
+
+    // Non-blocking connect of `fd` to `addr`, waiting at most until `deadline`
+    // (time_point::max() = forever) or until cancel_fd is readable. Returns 0 on
+    // success, otherwise the errno to report. Leaves fd in blocking mode.
+    int connect_bounded(int fd, const sockaddr* addr, socklen_t len,
+                        SteadyClock::time_point deadline, int cancel_fd) {
+      if (!set_nonblocking(fd, true)) return errno;
+      int rc;
+      do {
+        rc = ::connect(fd, addr, len);
+      } while (rc < 0 && errno == EINTR);
+      if (rc < 0 && errno != EINPROGRESS) return errno;
+
+      while (rc < 0) {
+        int wait_ms = -1;
+        if (deadline != SteadyClock::time_point::max()) {
+          auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+              deadline - SteadyClock::now()).count();
+          if (left <= 0) return ETIMEDOUT;
+          wait_ms = static_cast<int>(std::min<long long>(left, 60'000));
+        }
+        pollfd fds[2] = {{fd, POLLOUT, 0}, {cancel_fd, POLLIN, 0}};
+        int pr = ::poll(fds, cancel_fd >= 0 ? 2 : 1, wait_ms);
+        if (pr < 0) {
+          if (errno == EINTR) continue;
+          return errno;
+        }
+        if (cancel_fd >= 0 && (fds[1].revents & POLLIN)) return ECANCELED;
+        if (pr == 0) continue;   // re-check the deadline
+        int err = 0;
+        socklen_t elen = sizeof(err);
+        if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &elen) < 0) return errno;
+        if (err != 0) return err;
+        rc = 0;
+      }
+      if (!set_nonblocking(fd, false)) return errno;
+      return 0;
+    }
 
     class TcpConnection : public Connection {
      public:
@@ -113,6 +171,37 @@ namespace transport {
           err = errno;
           ::close(fd);
           fd = -1;
+        }
+        freeaddrinfo(res);
+
+        if (fd < 0) {
+          errno = err;
+          return nullptr;
+        }
+        int one = 1;
+        setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+        return std::make_unique<TcpConnection>(fd);
+      }
+
+      std::unique_ptr<Connection> connect_timeout(const Endpoint& ep, int timeout_ms,
+                                                  int cancel_fd) override {
+        // Name resolution itself isn't bounded; endpoints are numeric in practice.
+        addrinfo* res = resolve(ep, false);
+        if (!res) return nullptr;
+
+        const auto deadline = timeout_ms > 0
+            ? SteadyClock::now() + std::chrono::milliseconds(timeout_ms)
+            : SteadyClock::time_point::max();
+        int fd = -1;
+        int err = 0;
+        for (addrinfo* ai = res; ai; ai = ai->ai_next) {
+          fd = ::socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+          if (fd < 0) { err = errno; continue; }
+          err = connect_bounded(fd, ai->ai_addr, ai->ai_addrlen, deadline, cancel_fd);
+          if (err == 0) break;
+          ::close(fd);
+          fd = -1;
+          if (err == ETIMEDOUT || err == ECANCELED) break;   // the budget covers all addresses
         }
         freeaddrinfo(res);
 

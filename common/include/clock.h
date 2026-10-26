@@ -4,7 +4,12 @@
 #include <utility>
 
 namespace clock_utils {
-  using Clock = std::chrono::high_resolution_clock;
+  // Monotonic on purpose: every deadline, timeout, probe age and latency in the
+  // project is measured with this clock. high_resolution_clock is an alias of
+  // system_clock in libstdc++, which jumps on NTP steps / manual changes and
+  // would mass-expire (or never expire) requests and probes. steady_clock has
+  // the same ns resolution on Linux.
+  using Clock = std::chrono::steady_clock;
   using TimePoint = Clock::time_point;
   using Duration = Clock::duration;
 
@@ -23,7 +28,7 @@ namespace clock_utils {
 }
 
 /*
- * time_it : Can be used to time any function at ns accuracy. Uses std::chrono::high_resolution_clock
+ * time_it : Can be used to time any function at ns accuracy. Uses clock_utils::Clock (steady_clock)
  * Usage Example
  *
  * #include <iostream>

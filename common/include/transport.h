@@ -27,6 +27,9 @@
  * // client
  * auto conn = t->connect({"localhost", "9000"});
  * conn->send_all("hello", 5);
+ *
+ * // client, giving up after 500 ms
+ * auto conn2 = t->connect_timeout({"10.0.0.7", "9000"}, 500);
  */
 
 namespace transport {
@@ -71,6 +74,16 @@ namespace transport {
     virtual ~Transport() = default;
 
     virtual std::unique_ptr<Connection> connect(const Endpoint& ep) = 0;
+
+    // connect() with a bound: gives up after `timeout_ms` (errno ETIMEDOUT), or
+    // as soon as `cancel_fd` (if >= 0, e.g. a shutdown eventfd) becomes
+    // readable (errno ECANCELED). timeout_ms <= 0 means no limit. A plain
+    // connect() to a host that silently drops SYNs blocks for the kernel's SYN
+    // retry period (~2 min), which would wedge prober / connector threads and
+    // their shutdown. The returned connection is blocking, like connect()'s.
+    // The default implementation ignores both limits and calls connect().
+    virtual std::unique_ptr<Connection> connect_timeout(const Endpoint& ep, int timeout_ms,
+                                                        int cancel_fd = -1);
     virtual std::unique_ptr<Listener> listen(const Endpoint& ep, int backlog = 128) = 0;
   };
 

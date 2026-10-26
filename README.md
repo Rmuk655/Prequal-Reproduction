@@ -13,9 +13,53 @@ Contributors can edit and maintain these notes to share observations and changes
 
 ### Work split
 
-Tentative
-Hari -> Client side workload generation, Probing system
-Krishnan -> Antagonist workload, Server side latency and RIF measurements
+#### Hari — client side (load balancer, probing, workload generation)
+
+Done so far:
+- **Common library (`common/`)**
+  - `clock.h`: clock utilities and `time_it` helper (now on `steady_clock`, so timings never jump with wall-clock changes).
+  - `transport.h` / `transport_tcp.cpp`: pluggable transport interface with a TCP implementation, including `connect_timeout` (non-blocking connect, cancellable).
+  - `wire.h` / `wire.cpp`: binary wire protocol (QUERY, PROBE, HEALTH and their responses), documented in `docs/protocol.md`.
+  - `config.h` / `config.cpp`: `key = value` config files + `--key=value` CLI overrides, endpoint list parsing.
+- **Load balancer library (`load_balancer/`, target `lb_core`)**
+  - `server_state`: client-local per-server RIF, EWMA latency, success/error counts, health with cooldown.
+  - `probe_pool`: Prequal probe pool — max size 16, staleness limit, `b_reuse` budget from the paper, RIF++ on reuse, alternating oldest/worst removal at rate `r_remove`.
+  - `candidate_selection`: hot-cold lexicographic (HCL) selection, RIF quantile, worst-probe ranking.
+  - `probe_manager`: async background probing (`r_probe` per query, targets sampled without replacement, idle probing, per-probe timeouts, reconnect with backoff).
+  - `router`: ties policy, server state and probing together; `route()` never blocks on the network.
+  - Policies: `random`, `round_robin`, `wrr` (weights from client-observed success rate / latency), `least_loaded`, `ll_po2c`, `prequal`.
+- **Workload generator (`workload-generator/`, target `wg_core` + `workload_generator` binary)**
+  - Open-loop Poisson arrivals with ramp schedules (e.g. `"10s:100,20s:100-400"`), latency measured from scheduled arrival.
+  - Query cost ~ truncated N(mean, sd).
+  - Pipelined per-server connections, request timeouts, per-request CSV output and summary (mean, p50/p90/p99/p99.9, achieved QPS, probe count).
+- **Build and tests**
+  - CMake for `common`, `load_balancer`, `workload-generator` and `tests`.
+  - Header-only test harness (`tests/unit/test_harness.h`) and an in-process fake backend (`tests/support/`).
+  - Unit tests for wire, config, transport, candidate selection, probe pool, reuse budget, server state, all policies, probe manager, Prequal steering, cost distribution, ramp schedule and the generator end to end, plus CLI tests. Run with `ctest --test-dir build`.
+
+#### Krishnan — server side (backend replicas, antagonist)
+
+- **Backend replica (`backend/`)**
+  - Server speaking the wire protocol in `common/include/wire.h` (see `docs/protocol.md`).
+  - Work handler: CPU-bound hash loop whose duration scales with the query's `cost`.
+  - Probe handler: replies with current RIF and the latency estimate.
+  - Health handler.
+  - `rif_tracker`: RIF counter, and per-query records of (latency, RIF at arrival) used to report the median latency of recent queries near the current RIF.
+  - `tests/unit/test_latency_estimator.cpp`: unit tests for the latency-by-RIF estimator (left empty for you; the tests CMake picks it up once it includes `test_harness.h`).
+- **Antagonist workload (`antagonist/`)**
+  - CPU burner pinned to the same core(s) as selected backends.
+  - Varying duty-cycle patterns (constant, periodic, random bursts) to create heterogeneous, time-varying server capacity.
+- **Server-side measurements**
+  - Backend RIF and CPU utilisation sampling, written to `results/` for analysis.
+
+### Remaining work
+
+- **Backend and antagonist**: everything under Krishnan above (both directories are still empty placeholders).
+- **Metrics (`metrics/`)**: `recorder.h` / `collector.cpp` to gather client CSVs and backend samples; `analysis.py` for latency percentiles, error rate, throughput, probe overhead and RIF/CPU distributions, plus plots.
+- **Experiments (`experiments/`)**: `run_experiment.py` to spawn backends, antagonists and the client from a config, and fill in the YAML configs (baseline, antagonist load, heterogeneous servers, load ramp — paper Fig 6, probe rate — Fig 8, RIF quantile — Fig 9). Document them in `docs/experiments.md`.
+- **Prequal extensions**: error aversion to avoid sinkholing (a server that fails fast but reports low load), and optionally the synchronous probing mode for an async vs sync comparison.
+- **Integration**: end-to-end run of the workload generator against real backends with antagonists; tune defaults (`q_rif`, `r_probe`, `r_remove`, pool size).
+- **Docker (optional)**: Dockerfiles and `docker-compose.yml` for multi-host runs.
 
 ## High-Level Architecture (AI)
 ```text

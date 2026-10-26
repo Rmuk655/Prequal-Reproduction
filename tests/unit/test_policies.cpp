@@ -1,0 +1,555 @@
+// Baseline policies (random, round_robin, wrr, least_loaded, ll_po2c), the
+// factory, and the Router facade. No network: prequal is only exercised
+// unstarted here (its select() then always uses the random fallback);
+// test_prequal.cpp covers it against real fake backends.
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <map>
+#include <memory>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "clock.h"
+#include "policies.h"
+#include "policy.h"
+#include "router.h"
+#include "server_state.h"
+#include "test_harness.h"
+#include "transport.h"
+
+namespace {
+
+  // Servers with unreachable endpoints; nothing here connects to them.
+  std::vector<lb::ServerInfo> make_servers(size_t n, std::vector<double> weights = {}) {
+    std::vector<lb::ServerInfo> v;
+    for (size_t i = 0; i < n; ++i) {
+      lb::ServerInfo s;
+      s.id = static_cast<int>(i);
+      s.endpoint = {"127.0.0.1", "1"};
+      s.weight = i < weights.size() ? weights[i] : 1.0;
+      v.push_back(s);
+    }
+    return v;
+  }
+
+  struct Fixture {
+    std::vector<lb::ServerInfo> servers;
+    lb::ServerState state;
+    lb::PolicyDeps deps;
+
+    explicit Fixture(size_t n, std::vector<double> weights = {}, bool wrr_dynamic = true)
+        : servers(make_servers(n, std::move(weights))), state(n) {
+      deps.servers = &servers;
+      deps.state = &state;
+      deps.transport = transport::make_tcp();
+      deps.seed = 42;
+      deps.wrr_dynamic = wrr_dynamic;
+    }
+
+    std::vector<int> counts(lb::Policy& p, int picks) {
+      std::vector<int> c(servers.size(), 0);
+      for (int i = 0; i < picks; ++i) {
+        int s = p.select();
+        if (s < 0 || s >= static_cast<int>(servers.size())) return {};
+        ++c[s];
+      }
+      return c;
+    }
+
+    // Record a completed query so client-local stats (latency, successes) exist.
+    void complete(int server, double latency_us, bool ok, int times = 1) {
+      for (int i = 0; i < times; ++i) {
+        state.on_send(server);
+        state.on_complete(server, latency_us, ok);
+      }
+    }
+  };
+
+  const std::vector<std::string> kBaselines = {"random", "round_robin", "wrr", "least_loaded",
+                                               "ll_po2c"};
+
+}
+
+// ---------------------------------------------------------------- factory
+
+TEST(factory_builds_every_policy) {
+  std::vector<std::string> names = lb::policy_names();
+  CHECK(names == (std::vector<std::string>{"random", "round_robin", "wrr", "least_loaded",
+                                           "ll_po2c", "prequal"}));
+  Fixture fx(3);
+  for (const std::string& n : names) {
+    auto p = lb::make_policy(n, fx.deps);
+    REQUIRE(p != nullptr);
+    CHECK_EQ(p->name(), n);
+    int s = p->select();
+    CHECK(s >= 0 && s < 3);
+    lb::ProbeStats ps = p->probe_stats();
+    CHECK_EQ(ps.sent, 0u);
+  }
+}
+
+TEST(factory_rejects_bad_input) {
+  Fixture fx(3);
+  bool threw = false;
+  try {
+    lb::make_policy("nope", fx.deps);
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  lb::PolicyDeps no_servers = fx.deps;
+  no_servers.servers = nullptr;
+  CHECK_THROWS(lb::make_policy("random", no_servers));
+
+  lb::PolicyDeps no_state = fx.deps;
+  no_state.state = nullptr;
+  CHECK_THROWS(lb::make_policy("least_loaded", no_state));
+
+  lb::PolicyDeps no_transport = fx.deps;
+  no_transport.transport = nullptr;
+  CHECK_THROWS(lb::make_policy("prequal", no_transport));
+}
+
+TEST(factory_fills_prequal_num_servers) {
+  Fixture fx(5);
+  fx.deps.pool.num_servers = 0;
+  auto p = lb::make_policy("prequal", fx.deps);
+  auto* pq = dynamic_cast<lb::PrequalPolicy*>(p.get());
+  REQUIRE(pq != nullptr);
+  CHECK_EQ(pq->pool().params().num_servers, 5u);
+}
+
+// ---------------------------------------------------------------- random
+
+TEST(random_is_uniform) {
+  Fixture fx(4);
+  lb::RandomPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 40000);
+  REQUIRE(c.size() == 4u);
+  for (int v : c) CHECK(v > 9000 && v < 11000);
+}
+
+TEST(random_skips_unhealthy) {
+  Fixture fx(4);
+  fx.state.mark_unhealthy(1);
+  lb::RandomPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 6000);
+  REQUIRE(c.size() == 4u);
+  CHECK_EQ(c[1], 0);
+  for (int i : {0, 2, 3}) CHECK(c[i] > 1600);
+}
+
+// ---------------------------------------------------------------- round robin
+
+TEST(round_robin_cycles_evenly) {
+  Fixture fx(4);
+  lb::RoundRobinPolicy p(fx.deps);
+  int prev = p.select();
+  for (int i = 0; i < 20; ++i) {
+    int s = p.select();
+    CHECK_EQ(s, (prev + 1) % 4);
+    prev = s;
+  }
+  std::vector<int> c = fx.counts(p, 400);
+  REQUIRE(c.size() == 4u);
+  for (int v : c) CHECK_EQ(v, 100);
+}
+
+TEST(round_robin_skips_unhealthy) {
+  Fixture fx(4);
+  fx.state.mark_unhealthy(2);
+  lb::RoundRobinPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 300);
+  REQUIRE(c.size() == 4u);
+  CHECK_EQ(c[2], 0);
+  for (int i : {0, 1, 3}) CHECK(c[i] >= 75);
+}
+
+TEST(round_robin_concurrent_exact_balance) {
+  Fixture fx(4);
+  lb::RoundRobinPolicy p(fx.deps);
+  std::vector<std::atomic<int>> c(4);
+  std::vector<std::thread> ts;
+  for (int t = 0; t < 8; ++t) {
+    ts.emplace_back([&] {
+      for (int i = 0; i < 4000; ++i) c[p.select()].fetch_add(1);
+    });
+  }
+  for (auto& t : ts) t.join();
+  // An atomic counter mod n hands out exactly n-way balanced indices.
+  for (auto& v : c) CHECK_EQ(v.load(), 8000);
+}
+
+// ---------------------------------------------------------------- wrr
+
+TEST(wrr_static_weights_exact_proportions) {
+  Fixture fx(4, {1, 2, 3, 4}, /*wrr_dynamic=*/false);
+  lb::WrrPolicy p(fx.deps);
+  CHECK(!p.dynamic());
+  CHECK(p.weights() == (std::vector<double>{1, 2, 3, 4}));
+  // Smooth WRR is exact over every full cycle of sum(weights) picks.
+  for (int cycle = 0; cycle < 5; ++cycle) {
+    std::vector<int> c = fx.counts(p, 10);
+    REQUIRE(c.size() == 4u);
+    CHECK(c == (std::vector<int>{1, 2, 3, 4}));
+  }
+}
+
+TEST(wrr_static_is_smooth) {
+  // nginx's example: weights {5,1,1} -> a a b a c a a (no long runs of 'a').
+  Fixture fx(3, {5, 1, 1}, false);
+  lb::WrrPolicy p(fx.deps);
+  std::vector<int> seq;
+  for (int i = 0; i < 7; ++i) seq.push_back(p.select());
+  CHECK(seq == (std::vector<int>{0, 0, 1, 0, 2, 0, 0}));
+}
+
+TEST(wrr_skips_unhealthy) {
+  Fixture fx(4, {1, 2, 3, 4}, false);
+  fx.state.mark_unhealthy(3);
+  lb::WrrPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 600);
+  REQUIRE(c.size() == 4u);
+  CHECK_EQ(c[3], 0);
+  CHECK(c[0] > 70 && c[0] < 130);    // ~100
+  CHECK(c[1] > 170 && c[1] < 230);   // ~200
+  CHECK(c[2] > 270 && c[2] < 330);   // ~300
+}
+
+TEST(wrr_dynamic_without_data_uses_static_weights) {
+  Fixture fx(3, {1, 2, 1}, true);
+  lb::WrrPolicy p(fx.deps);
+  CHECK(p.dynamic());
+  p.recompute_weights();
+  CHECK(p.weights() == (std::vector<double>{1, 2, 1}));
+  std::vector<int> c = fx.counts(p, 400);
+  REQUIRE(c.size() == 3u);
+  CHECK(c[1] > 180 && c[1] < 220);
+}
+
+TEST(wrr_dynamic_favours_fast_servers) {
+  Fixture fx(2, {1, 1}, true);
+  fx.complete(0, 100.0, true, 20);    // fast
+  fx.complete(1, 1000.0, true, 20);   // 10x slower
+  lb::WrrPolicy p(fx.deps);
+  p.recompute_weights();
+  std::vector<double> w = p.weights();
+  REQUIRE(w.size() == 2u);
+  CHECK(w[0] > 0 && w[1] > 0);
+  CHECK_NEAR(w[0] / w[1], 10.0, 0.5);
+  std::vector<int> c = fx.counts(p, 1100);
+  REQUIRE(c.size() == 2u);
+  CHECK(c[0] > 950 && c[1] > 50);   // ~1000 : 100, slow server still gets some
+}
+
+TEST(wrr_dynamic_penalises_errors) {
+  Fixture fx(2, {1, 1}, true);
+  // Same latency, but server 1 fails half its queries (alternating so it
+  // never trips the consecutive-error health check).
+  for (int i = 0; i < 20; ++i) {
+    fx.complete(0, 500.0, true);
+    fx.complete(1, 500.0, i % 2 == 0);
+  }
+  CHECK(fx.state.is_healthy(1));
+  lb::WrrPolicy p(fx.deps);
+  p.recompute_weights();
+  std::vector<double> w = p.weights();
+  REQUIRE(w.size() == 2u);
+  CHECK(w[0] > w[1]);
+  CHECK_NEAR(w[1] / w[0], 0.5, 0.1);
+}
+
+TEST(wrr_dynamic_recomputes_inside_select) {
+  // The production path: weights refresh lazily in select() once the interval
+  // has passed, with no explicit recompute_weights() call.
+  Fixture fx(2, {1, 1}, true);
+  lb::WrrPolicy p(fx.deps, std::chrono::milliseconds(1));
+  std::vector<int> before = fx.counts(p, 200);   // no data yet: static 1:1
+  REQUIRE(before.size() == 2u);
+  CHECK_EQ(before[0], 100);
+  fx.complete(0, 100.0, true, 20);    // fast
+  fx.complete(1, 1000.0, true, 20);   // 10x slower
+  std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  std::vector<int> after = fx.counts(p, 1100);
+  REQUIRE(after.size() == 2u);
+  CHECK(after[0] > 900);
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 10.0, 0.5);
+}
+
+TEST(wrr_dynamic_reacts_to_late_errors) {
+  // Regression: lifetime success counters made a server that starts failing
+  // after a long good run keep almost all of its weight.
+  Fixture fx(2, {1, 1}, true);
+  lb::WrrPolicy p(fx.deps);
+  fx.complete(0, 500.0, true, 5000);
+  fx.complete(1, 500.0, true, 5000);
+  p.recompute_weights();
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 1.0, 1e-9);
+  // Server 1 now fails 1 in 2 (never 3 in a row: stays "healthy").
+  for (int i = 0; i < 100; ++i) {
+    fx.complete(0, 500.0, true);
+    fx.complete(1, 500.0, i % 2 == 0);
+  }
+  CHECK(fx.state.is_healthy(1));
+  p.recompute_weights();
+  CHECK_NEAR(p.weights()[1] / p.weights()[0], 0.5, 0.05);   // lifetime ratio would be ~0.99
+  // A window without completions drifts back towards healthy (no starvation).
+  p.recompute_weights();
+  CHECK(p.weights()[1] / p.weights()[0] > 0.7);
+}
+
+TEST(wrr_static_mode_ignores_state) {
+  Fixture fx(2, {1, 3}, false);
+  fx.complete(0, 10.0, true, 20);
+  fx.complete(1, 10000.0, true, 20);
+  lb::WrrPolicy p(fx.deps);
+  p.recompute_weights();
+  CHECK(p.weights() == (std::vector<double>{1, 3}));
+}
+
+// ---------------------------------------------------------------- least loaded
+
+TEST(least_loaded_picks_min_rif_random_ties) {
+  Fixture fx(4);
+  // RIF = {3, 1, 2, 1}
+  for (int i = 0; i < 3; ++i) fx.state.on_send(0);
+  fx.state.on_send(1);
+  fx.state.on_send(2);
+  fx.state.on_send(2);
+  fx.state.on_send(3);
+  lb::LeastLoadedPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 2000);
+  REQUIRE(c.size() == 4u);
+  CHECK_EQ(c[0], 0);
+  CHECK_EQ(c[2], 0);
+  CHECK(c[1] > 800 && c[3] > 800);   // tie broken randomly
+}
+
+TEST(least_loaded_tracks_inflight) {
+  Fixture fx(3);
+  lb::LeastLoadedPolicy p(fx.deps);
+  // Sending to whatever it picks without completing spreads load evenly.
+  std::vector<int> c(3, 0);
+  for (int i = 0; i < 30; ++i) {
+    int s = p.select();
+    REQUIRE(s >= 0 && s < 3);
+    ++c[s];
+    fx.state.on_send(s);
+  }
+  CHECK(c == (std::vector<int>{10, 10, 10}));
+  CHECK_EQ(fx.state.total_rif(), 30);
+}
+
+TEST(least_loaded_skips_unhealthy_even_if_idle) {
+  Fixture fx(3);
+  fx.state.on_send(1);
+  fx.state.on_send(2);
+  fx.state.mark_unhealthy(0);   // RIF 0 but unhealthy
+  lb::LeastLoadedPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 500);
+  REQUIRE(c.size() == 3u);
+  CHECK_EQ(c[0], 0);
+}
+
+// ---------------------------------------------------------------- ll_po2c
+
+TEST(ll_po2c_two_servers_always_picks_lower) {
+  Fixture fx(2);
+  fx.state.on_send(0);
+  lb::LlPo2cPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 500);
+  REQUIRE(c.size() == 2u);
+  CHECK_EQ(c[1], 500);
+}
+
+TEST(ll_po2c_choice_distribution) {
+  Fixture fx(4);
+  // RIF = {0, 1, 2, 3}. Server 3 always loses its pair; server 0 wins
+  // whenever sampled: P = 1 - C(3,2)/C(4,2) = 1/2. Server 1: pairs {1,2},{1,3}
+  // -> 1/3. Server 2: pair {2,3} -> 1/6.
+  for (int s = 1; s < 4; ++s)
+    for (int k = 0; k < s; ++k) fx.state.on_send(s);
+  lb::LlPo2cPolicy p(fx.deps);
+  const int n = 30000;
+  std::vector<int> c = fx.counts(p, n);
+  REQUIRE(c.size() == 4u);
+  CHECK_EQ(c[3], 0);
+  CHECK_NEAR(c[0] / double(n), 0.5, 0.03);
+  CHECK_NEAR(c[1] / double(n), 1.0 / 3, 0.03);
+  CHECK_NEAR(c[2] / double(n), 1.0 / 6, 0.03);
+}
+
+TEST(ll_po2c_uniform_when_equal) {
+  Fixture fx(4);
+  lb::LlPo2cPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 20000);
+  REQUIRE(c.size() == 4u);
+  for (int v : c) CHECK(v > 4400 && v < 5600);
+}
+
+TEST(ll_po2c_single_healthy) {
+  Fixture fx(3);
+  fx.state.mark_unhealthy(0);
+  fx.state.mark_unhealthy(2);
+  lb::LlPo2cPolicy p(fx.deps);
+  std::vector<int> c = fx.counts(p, 100);
+  REQUIRE(c.size() == 3u);
+  CHECK_EQ(c[1], 100);
+}
+
+// ---------------------------------------------------------------- all baselines
+
+TEST(all_baselines_skip_unhealthy) {
+  for (const std::string& name : kBaselines) {
+    Fixture fx(4, {1, 1, 1, 1});
+    fx.state.mark_unhealthy(2);
+    auto p = lb::make_policy(name, fx.deps);
+    std::vector<int> c = fx.counts(*p, 400);
+    REQUIRE(c.size() == 4u);
+    if (c[2] != 0) std::fprintf(stderr, "    policy %s picked an unhealthy server\n", name.c_str());
+    CHECK_EQ(c[2], 0);
+  }
+}
+
+TEST(all_policies_fail_open_when_all_unhealthy) {
+  for (const std::string& name : lb::policy_names()) {
+    Fixture fx(3);
+    for (int i = 0; i < 3; ++i) fx.state.mark_unhealthy(i);
+    auto p = lb::make_policy(name, fx.deps);
+    for (int i = 0; i < 50; ++i) {
+      int s = p->select();
+      CHECK(s >= 0 && s < 3);
+    }
+  }
+}
+
+TEST(all_policies_single_server) {
+  for (const std::string& name : lb::policy_names()) {
+    Fixture fx(1);
+    auto p = lb::make_policy(name, fx.deps);
+    for (int i = 0; i < 20; ++i) CHECK_EQ(p->select(), 0);
+  }
+}
+
+TEST(all_policies_concurrent_smoke) {
+  for (const std::string& name : lb::policy_names()) {
+    Fixture fx(5, {1, 2, 3, 4, 5});
+    auto p = lb::make_policy(name, fx.deps);
+    std::atomic<int> bad{0};
+    std::vector<std::thread> ts;
+    for (int t = 0; t < 8; ++t) {
+      ts.emplace_back([&, t] {
+        for (int i = 0; i < 3000; ++i) {
+          int s = p->select();
+          if (s < 0 || s >= 5) {
+            bad.fetch_add(1);
+            continue;
+          }
+          fx.state.on_send(s);
+          p->on_send(s);
+          double lat = 100.0 * (s + 1);
+          bool ok = (i + t) % 17 != 0;
+          fx.state.on_complete(s, lat, ok);
+          p->on_complete(s, lat, ok);
+        }
+      });
+    }
+    for (auto& t : ts) t.join();
+    if (bad.load() != 0) std::fprintf(stderr, "    policy %s returned bad index\n", name.c_str());
+    CHECK_EQ(bad.load(), 0);
+    CHECK_EQ(fx.state.total_rif(), 0);
+  }
+}
+
+TEST(seeded_policies_are_reproducible) {
+  for (const std::string& name : {std::string("random"), std::string("ll_po2c")}) {
+    Fixture a(6), b(6);
+    auto pa = lb::make_policy(name, a.deps);
+    auto pb = lb::make_policy(name, b.deps);
+    for (int i = 0; i < 200; ++i) CHECK_EQ(pa->select(), pb->select());
+  }
+}
+
+// ---------------------------------------------------------------- router
+
+TEST(router_basics) {
+  lb::RouterConfig cfg;
+  cfg.policy = "least_loaded";
+  lb::Router r(make_servers(3), cfg, transport::make_tcp());
+  r.start();
+  CHECK_EQ(r.policy_name(), std::string("least_loaded"));
+  CHECK_EQ(r.servers().size(), 3u);
+  CHECK_EQ(r.state().size(), 3u);
+
+  int s = r.route();
+  REQUIRE(s >= 0 && s < 3);
+  r.on_send(s);
+  CHECK_EQ(r.state().rif(s), 1);
+  // least_loaded sees the router's accounting immediately.
+  int s2 = r.route();
+  CHECK(s2 != s);
+  r.on_complete(s, 250.0, true);
+  CHECK_EQ(r.state().rif(s), 0);
+  CHECK_EQ(r.state().successes(s), 1u);
+  CHECK(r.state().has_latency(s));
+
+  lb::ProbeStats ps = r.probe_stats();
+  CHECK_EQ(ps.sent, 0u);
+  r.stop();
+  r.stop();   // idempotent
+}
+
+TEST(router_applies_health_params) {
+  lb::RouterConfig cfg;
+  cfg.policy = "round_robin";
+  cfg.unhealthy_after = 2;
+  cfg.cooldown = std::chrono::seconds(30);
+  cfg.ewma_alpha = 0.5;
+  lb::Router r(make_servers(2), cfg, transport::make_tcp());
+  CHECK_NEAR(r.state().params().ewma_alpha, 0.5, 1e-12);
+  for (int i = 0; i < 2; ++i) {
+    r.on_send(0);
+    r.on_complete(0, 0, false);
+  }
+  CHECK(!r.state().is_healthy(0));
+  for (int i = 0; i < 20; ++i) CHECK_EQ(r.route(), 1);
+}
+
+TEST(router_rejects_bad_config) {
+  lb::RouterConfig cfg;
+  cfg.policy = "does_not_exist";
+  bool threw = false;
+  try {
+    lb::Router r(make_servers(2), cfg, transport::make_tcp());
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+
+  lb::RouterConfig ok;
+  ok.policy = "random";
+  threw = false;
+  try {
+    lb::Router r(std::vector<lb::ServerInfo>{}, ok, transport::make_tcp());
+  } catch (const std::invalid_argument&) {
+    threw = true;
+  }
+  CHECK(threw);
+}
+
+TEST(router_every_policy_constructs) {
+  for (const std::string& name : lb::policy_names()) {
+    lb::RouterConfig cfg;
+    cfg.policy = name;
+    lb::Router r(make_servers(3), cfg, transport::make_tcp());
+    CHECK_EQ(r.policy_name(), name);
+    CHECK_EQ(r.policy().name(), name);
+    int s = r.route();
+    CHECK(s >= 0 && s < 3);
+  }
+}
