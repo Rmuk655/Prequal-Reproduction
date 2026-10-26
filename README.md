@@ -14,8 +14,8 @@ Contributors can edit and maintain these notes to share observations and changes
 ### Work split
 
 Tentative
-Hari -> Client side workload generation, Probing system
-Krishnan -> Antagonist workload, Server side latency and RIF measurements
+Hari -> Client side workload generation, Probing system (almost done)
+Krishnan -> Antagonist workload, Server side latency and RIF measurements, Load balancer (router and selection policies)
 
 ## High-Level Architecture (AI)
 ```text
