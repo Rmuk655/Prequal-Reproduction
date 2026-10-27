@@ -1,0 +1,113 @@
+# Real-process reproduction
+
+Each client process owns its load balancer and its private asynchronous probe
+pool. Queries go directly over persistent TCP RPC connections to backend
+processes. Backend readers answer probes independently of the CPU work queue.
+The antagonist is an embedded CPU-availability controller, not an executable.
+
+## Build and run
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+cmake --build build -j4
+ctest --test-dir build --output-on-failure
+python -m pip install -r experiments/requirements.txt
+python -m unittest discover -s tests -p 'test_*.py'
+
+python experiments/run_experiment.py --config experiments/configs/baseline.yaml \
+  --out results/smoke
+python experiments/run_experiment.py --config experiments/configs/load_ramp.yaml \
+  --out results/figure6
+python experiments/run_experiment.py --config experiments/configs/selection_rules.yaml \
+  --out results/figure7
+```
+
+Output directories must not already exist. Every experiment retains its exact
+commands, seeds, topology, calibration, per-request CSVs, backend CPU samples,
+and process logs. A failed trial fails the experiment, rather than producing a
+zero-valued latency bar. Children are terminated and reaped on success, failure,
+or interruption. No unrelated process is signalled.
+
+The default placement uses ten physical cores for ten servers, with one logical
+CPU selected from each core. All ten clients share both SMT threads of the
+eleventh physical core. Those two logical CPUs are **one physical core**, not
+two independent cores. The runner checks the actual allowed CPU topology and
+refuses insufficient cores. Pinning does not isolate a core from other users,
+and its unused SMT sibling can still experience unrelated host activity.
+
+## Capacity and timings
+
+Work costs are CPU microseconds spent performing real hash computation, drawn
+from the existing positive truncated normal distribution. `cost_mean` and
+`cost_sd` are the untruncated distribution parameters. Nominal offered load is
+fleet allocation divided by its expected positive-truncated mean work cost.
+Calibration validates actual CPU work and measures Linear's alpha from the
+median server elapsed time of successful requests admitted at RIF 1. This one
+alpha is frozen for all Figure 7 policies.
+
+The starting profiles reuse LoadBalancerLab's `reproduce/constants.py`:
+ten workers, a 4:1 burst/allocation ratio, and independently exponential
+antagonist intervals (Figure 6: 26.4 s ON / 5.6 s OFF; Figure 7: 2 s ON / 8 s
+OFF). Its 10.25 ms virtual work mean is scaled to 2562.5 actual CPU
+microseconds because this backend has a quarter-core nominal allocation
+instead of the reference's ten workers times 0.1 virtual capacity. This
+preserves per-replica nominal throughput, while fitting a physical core's
+burst envelope. The runner adjusts nominal QPS using observed CPU per
+completion and the sampled work-cost mean; it does not set QPS from alpha.
+
+Allocation and burst are physical CPU-seconds per wall second for the whole
+backend, not per worker. Work threads share that budget. During independently
+seeded antagonist episodes capacity falls to allocation; otherwise capacity
+can burst. Antagonist ON and OFF durations are independently sampled. This
+models reduced CPU availability by pacing real computation; it does **not**
+execute competing antagonist CPU work. CPU charts show only actual work-thread
+CPU, divided by nominal allocation. They never add synthetic antagonist usage.
+
+Clients share an absolute monotonic start. Latency and the five-second deadline
+start at the scheduled arrival, so delayed client dispatch is not hidden.
+RPC timing begins at dispatch; server elapsed latency includes backend queueing;
+server service time excludes queueing. The raw CSV retains all these signals.
+Dispatch policy identifies late completions across phase boundaries.
+
+## Figures
+
+Figure 6 keeps the servers, antagonist trajectories and clients alive across
+nine load levels: 75%, 83%, 93%, 103%, 114%, 127%, 141%, 157%, and 174%.
+Each level has WRR followed by Prequal. Its panels show log-scale latency,
+absolute errors per second, and measured backend CPU distributions. Phase
+summary rows exclude the configured initial warmup of each phase; the timeline
+retains transitions. Existing backend backlog intentionally survives a policy
+switch.
+
+Figure 7 uses all nine policies at 70% and 90%, with Q_RIF=0.75. Each trial
+starts fresh backends and clients. Matched seeds reproduce the workload and
+antagonist paths, but all policies remain subject to actual OS scheduling.
+Trial order is shuffled deterministically. The figure displays p90 and p99,
+with a 1.25-second display ceiling and a five-second actual deadline. A finite
+value above the display ceiling is labelled with its value, not `TO`.
+Repeats, when requested, retain separate summary rows and plot mean per-repeat
+quantiles rather than pooling away variability.
+
+All failed requests, including timeouts and dispatch drops, count in errors.
+Displayed tail distributions assign failed observations the five-second
+deadline penalty, rather than silently computing success-only percentiles.
+`*_censored` indicates a quantile dominated by these failed observations.
+Raw error statuses distinguish actual deadline expirations from other failures.
+
+The ten-server scaled configuration uses a pool of four, not the paper's pool
+of sixteen on a hundred-server fleet. This keeps the reuse formula's denominator
+positive; age, selected-probe reuse, and per-query oldest/worst removal remain
+enabled. The runner rejects incompatible scaled pool sizes.
+
+These are scaled single-host experiments, not Google's physical-machine
+testbed. Numerical agreement and a particular policy ranking are not assumed.
+Change durations for statistical confidence; do not choose seeds, discard
+failed samples, or alter one policy's conditions to manufacture the desired
+ranking. Keep raw unsuccessful experiments alongside later investigations.
+
+Plots can be regenerated without rerunning processes:
+
+```sh
+MPLBACKEND=Agg python metrics/analysis.py results/figure6/manifest.json
+MPLBACKEND=Agg python metrics/analysis.py results/figure7/manifest.json
+```

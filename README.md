@@ -1,5 +1,11 @@
 # Prequal-Reproduction
 
+The runnable real-process Figure 6/7 setup and commands are documented in
+[`docs/experiments.md`](docs/experiments.md). Each client has its own load
+balancer and probe pool. Each backend handles probes separately from work and
+contains its antagonist capacity controller; there is no antagonist executable.
+The older work split and architecture sketch below describe the initial plan.
+
 ## Note to contributors
 
 This repository is a C++ reproduction of Prequal, the load balancing policy from NSDI '24, with an experimental extension.

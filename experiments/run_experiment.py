@@ -1,0 +1,394 @@
+"""Run real client/server processes and preserve raw data for Figures 6 and 7."""
+
+import argparse
+import csv
+import importlib.util
+import json
+import math
+import os
+from pathlib import Path
+import random
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import time
+
+import yaml
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RAMP_LOADS = [.75, .83, .93, 1.03, 1.14, 1.27, 1.41, 1.57, 1.74]
+POLICIES = [
+    "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
+    "yarp_po2c", "linear", "c3", "prequal",
+]
+
+
+def physical_cores():
+    groups = {}
+    for cpu in sorted(os.sched_getaffinity(0)):
+        base = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+        key = (int((base / "physical_package_id").read_text()), int((base / "core_id").read_text()))
+        groups.setdefault(key, []).append(cpu)
+    return list(groups.values())
+
+
+def placement(servers):
+    cores = physical_cores()
+    if len(cores) < servers + 1:
+        raise ValueError(f"{servers} servers need {servers + 1} available physical cores including clients")
+    client_cpus = cores[-1][:2]
+    return {"server_cpus": [c[0] for c in cores[:servers]], "client_cpus": client_cpus,
+            "physical_cores": cores, "clients_share_one_physical_core": True}
+
+
+def receive_exact(conn, size):
+    data = b""
+    while len(data) < size:
+        chunk = conn.recv(size - len(data))
+        if not chunk:
+            raise RuntimeError("backend closed RPC connection")
+        data += chunk
+    return data
+
+
+def rpc(port, msg_type, response_type):
+    with socket.create_connection(("127.0.0.1", port), timeout=1) as conn:
+        before = time.monotonic_ns() // 1000
+        conn.sendall(struct.pack("!BQI", msg_type, 1, 0))
+        kind, request_id, size = struct.unpack("!BQI", receive_exact(conn, 13))
+        if kind != response_type or request_id != 1 or size > 1024:
+            raise RuntimeError("unexpected backend response")
+        data = receive_exact(conn, size)
+        after = time.monotonic_ns() // 1000
+        return data, (before + after) // 2
+
+
+def write_manifest(path, manifest):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(manifest, indent=2) + "\n")
+    temporary.replace(path)
+
+
+class Processes:
+    def __init__(self):
+        self.children = []
+        self.logs = []
+
+    def launch(self, args, cpus, log):
+        stream = Path(log).open("w")
+        self.logs.append(stream)
+        command = ["taskset", "-c", ",".join(map(str, cpus)), *map(str, args)]
+        child = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
+        self.children.append(child)
+        return child, command
+
+    def close(self):
+        # Only children launched by this experiment are ever signalled.
+        for child in self.children:
+            if child.poll() is None:
+                child.terminate()
+        for child in self.children:
+            try:
+                child.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait(timeout=5)
+        for stream in self.logs:
+            stream.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+
+
+def start_servers(args, directory, topology, processes, antagonist=True, seed=None):
+    endpoints, starts, commands = [], [], []
+    for i, cpu in enumerate(topology["server_cpus"]):
+        port = args.port + i
+        with socket.socket() as check:
+            check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            check.bind(("127.0.0.1", port))
+        command = [
+            ROOT / "build/backend/backend_server", "--host", "127.0.0.1", "--port", port,
+            "--workers", args.workers, "--allocation", args.allocation, "--burst", args.burst,
+            "--antagonist", str(antagonist).lower(),
+            "--antagonist-on-ms", int(args.antagonist_on_ms),
+            "--antagonist-off-ms", int(args.antagonist_off_ms),
+            "--seed", (args.seed if seed is None else seed) + 1009 * i,
+            "--metrics", directory / f"server-{i}.csv",
+        ]
+        child, actual = processes.launch(command, [cpu], directory / f"server-{i}.log")
+        commands.append(actual)
+        ready_by = time.monotonic() + 10
+        while True:
+            if child.poll() is not None:
+                raise RuntimeError(f"server {i} exited: inspect {directory}/server-{i}.log")
+            try:
+                payload, midpoint = rpc(port, 7, 8)
+                _, _, elapsed_us, _, _ = struct.unpack("!QQQII", payload)
+                starts.append(midpoint - elapsed_us)
+                break
+            except (OSError, RuntimeError):
+                if time.monotonic() >= ready_by:
+                    raise RuntimeError(f"server {i} not ready on port {port}")
+                time.sleep(.05)
+        endpoints.append(f"127.0.0.1:{port}")
+    return ",".join(endpoints), starts, commands
+
+
+def execute_clients(args, directory, topology, processes, endpoints, phases, alpha_us, seed):
+    start_us = time.monotonic_ns() // 1000 + 2_000_000
+    ramp = ",".join(
+        f'{p["end_s"] - p["start_s"]:.6f}s:{p["qps"] / args.clients:.9f}' for p in phases
+    )
+    schedule = ",".join(f'{p["start_s"]:.6f}:{p["policy"]}' for p in phases)
+    clients, commands = [], []
+    for i in range(args.clients):
+        command = [
+            ROOT / "build/workload-generator/workload_generator",
+            "--servers", endpoints, "--policy", phases[0]["policy"], "--ramp", ramp,
+            "--policy-phases", schedule, "--start-us", start_us,
+            "--cost-mean", args.cost_mean, "--cost-sd", args.cost_sd,
+            "--seed", seed + 7919 * i, "--timeout-ms", 5000,
+            "--max-outstanding", 0, "--unhealthy-after", 1_000_000_000,
+            "--wrr-weight-mode", "cpu",
+            "--pool-size", args.pool_size, "--q-rif", .75 if args.figure == "7" else .84,
+            "--r-probe", 3, "--r-remove", 1, "--delta", 1,
+            "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
+            "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
+            "--out", directory / f"client-{i}.csv",
+        ]
+        child, actual = processes.launch(command, topology["client_cpus"], directory / f"client-{i}.log")
+        clients.append(child)
+        commands.append(actual)
+    finish_by = time.monotonic() + phases[-1]["end_s"] + 30
+    for i, child in enumerate(clients):
+        remaining = finish_by - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError("client experiment exceeded its bounded execution time")
+        child.wait(timeout=remaining)
+        if child.returncode != 0:
+            raise RuntimeError(f"client {i} failed: inspect {directory}/client-{i}.log")
+        path = directory / f"client-{i}.csv"
+        if not path.exists() or path.stat().st_size == 0:
+            raise RuntimeError(f"client {i} produced no records")
+    return start_us, commands
+
+
+def calibrate(args, output, topology):
+    directory = output / "calibration"
+    directory.mkdir()
+    # CostDistribution is N(mean,sd) conditioned on X >= 1, not clipped at zero.
+    if args.cost_sd:
+        a = (1 - args.cost_mean) / args.cost_sd
+        probability = .5 * math.erfc(a / math.sqrt(2))
+        mean_cost = args.cost_mean + args.cost_sd * math.exp(-a * a / 2) / math.sqrt(2 * math.pi) / probability
+    else:
+        mean_cost = args.cost_mean
+    nominal_qps = args.servers * args.allocation * 1e6 / mean_cost
+    phases = [{"start_s": 0, "end_s": args.calibration_seconds, "policy": "round_robin",
+               "load": .1, "qps": nominal_qps * .1}]
+    with Processes() as processes:
+        endpoints, starts, server_commands = start_servers(args, directory, topology, processes, antagonist=False)
+        start, client_commands = execute_clients(
+            args, directory, topology, processes, endpoints, phases, args.cost_mean, args.seed
+        )
+    observed, solitary, successful = [], [], []
+    for path in directory.glob("client-*.csv"):
+        with path.open() as stream:
+            for row in csv.DictReader(stream):
+                if int(row["status"]) == 0:
+                    successful.append(row)
+                    observed.append(float(row["cost"]))
+                    if int(row["rif_at_admission"]) == 1:
+                        solitary.append(float(row["server_latency_us"]))
+    if len(solitary) < 20:
+        raise RuntimeError(f"only {len(solitary)} successful RIF-1 samples; increase --calibration-seconds")
+    alpha_us = statistics.median(solitary)
+    # CPU work is explicitly measured in CPU microseconds; calibration validates
+    # this against actual counters rather than treating wall service time as CPU.
+    cpu_delta = completed_delta = 0
+    for path in directory.glob("server-*.csv"):
+        with path.open() as stream:
+            rows = list(csv.DictReader(stream))
+        if len(rows) < 2:
+            raise RuntimeError(f"insufficient CPU telemetry in {path}")
+        cpu_delta += int(rows[-1]["cpu_us"]) - int(rows[0]["cpu_us"])
+        completed_delta += int(rows[-1]["completed"]) - int(rows[0]["completed"])
+    if completed_delta <= 0 or cpu_delta <= 0:
+        raise RuntimeError("calibration observed no real CPU work")
+    measured_cost = cpu_delta / completed_delta
+    expected_cpu = measured_cost * mean_cost / statistics.mean(observed)
+    return {
+        "nominal_qps": args.servers * args.allocation * 1e6 / expected_cpu,
+        "alpha_us": alpha_us, "rif1_samples": len(solitary),
+        "expected_mean_cost_us": mean_cost, "observed_mean_cost_us": statistics.mean(observed),
+        "observed_cpu_us_per_completion": measured_cost,
+        "calibrated_expected_cpu_us": expected_cpu,
+        "start_us": start, "server_starts_us": starts,
+        "commands": server_commands + client_commands,
+    }
+
+
+def trial(args, output, topology, phases, alpha_us, repeat, name):
+    directory = output / name
+    directory.mkdir()
+    seed = args.seed + repeat * 104729
+    with Processes() as processes:
+        endpoints, starts, server_commands = start_servers(args, directory, topology, processes, seed=seed)
+        start, client_commands = execute_clients(
+            args, directory, topology, processes, endpoints, phases, alpha_us, seed
+        )
+    return {
+        "path": str(directory), "start_us": start, "server_starts_us": starts,
+        "repeat": repeat, "warmup_s": args.warmup_seconds, "phases": phases,
+        "commands": server_commands + client_commands,
+    }
+
+
+def run(args):
+    numbers = (
+        args.allocation, args.burst, args.cost_mean, args.cost_sd, args.phase_seconds,
+        args.warmup_seconds, args.calibration_seconds, args.antagonist_on_ms, args.antagonist_off_ms,
+    )
+    if not all(math.isfinite(value) for value in numbers):
+        raise ValueError("experiment numbers must be finite")
+    if args.servers < 2 or args.clients < 1:
+        raise ValueError("need at least two servers and one client")
+    if not 0 < args.allocation <= args.burst <= 1:
+        raise ValueError("one pinned core per backend requires 0 < allocation <= burst <= 1")
+    if args.phase_seconds <= args.warmup_seconds or args.warmup_seconds < 0:
+        raise ValueError("phase duration must exceed the non-negative warmup")
+    if min(args.cost_mean, args.calibration_seconds, args.repeats, args.workers) <= 0 or args.cost_sd < 0:
+        raise ValueError("invalid cost, duration, repeats or workers")
+    if min(args.antagonist_on_ms, args.antagonist_off_ms) <= 0:
+        raise ValueError("antagonist episode means must be positive")
+    if args.port < 1024 or args.port + args.servers > 65536:
+        raise ValueError("invalid unprivileged backend port range")
+    if args.figure != "7" and args.repeats != 1:
+        raise ValueError("repeats are supported for independent Figure 7 trials; repeat a full ramp separately")
+    if not 2 <= args.pool_size < args.servers * 2 / 3:
+        raise ValueError("scaled pool must be >=2 and <2/3 of fleet for a positive reuse denominator")
+    topology = placement(args.servers)
+    output = Path(args.out).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    manifest_path = output / "manifest.json"
+    manifest = {
+        "figure": args.figure,
+        "settings": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
+        "topology": topology,
+        "deadline_us": 5_000_000, "trials": [], "status": "calibrating",
+        "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
+        "comparison": "scaled single-host experiment, not the paper's 100 independent machines",
+        "stationary_capacity_in_allocations": (
+            args.allocation * args.antagonist_on_ms + args.burst * args.antagonist_off_ms
+        ) / (args.allocation * (args.antagonist_on_ms + args.antagonist_off_ms)),
+    }
+    write_manifest(manifest_path, manifest)
+    try:
+        calibration = calibrate(args, output, topology)
+        manifest["calibration"] = calibration
+        manifest["status"] = "running"
+        write_manifest(manifest_path, manifest)
+        print(f'Nominal capacity {calibration["nominal_qps"]:.2f} qps; '
+              f'Linear alpha {calibration["alpha_us"]:.1f} us '
+              f'({calibration["rif1_samples"]} RIF-1 observations)', flush=True)
+        if args.figure in ("6", "smoke"):
+            phases = []
+            loads = RAMP_LOADS if args.figure == "6" else [.5]
+            for load in loads:
+                for policy in ("wrr", "prequal"):
+                    start = len(phases) * args.phase_seconds
+                    phases.append({
+                        "start_s": start, "end_s": start + args.phase_seconds,
+                        "policy": policy, "load": load, "qps": load * calibration["nominal_qps"],
+                    })
+            manifest["trials"].append(trial(
+                args, output, topology, phases, calibration["alpha_us"], 0, "ramp",
+            ))
+            write_manifest(manifest_path, manifest)
+        else:
+            jobs = [(repeat, load, policy) for repeat in range(args.repeats)
+                    for load in (.7, .9) for policy in POLICIES]
+            random.Random(args.seed).shuffle(jobs)
+            for repeat, load, policy in jobs:
+                print(f"Figure 7: repeat={repeat} load={load:.0%} policy={policy}", flush=True)
+                phases = [{
+                    "start_s": 0, "end_s": args.phase_seconds,
+                    "policy": policy, "load": load, "qps": load * calibration["nominal_qps"],
+                }]
+                manifest["trials"].append(trial(
+                    args, output, topology, phases, calibration["alpha_us"], repeat,
+                    f"{policy}-{round(load * 100)}-r{repeat}",
+                ))
+                write_manifest(manifest_path, manifest)
+        if args.figure != "smoke":
+            spec = importlib.util.spec_from_file_location("analysis", ROOT / "metrics/analysis.py")
+            analysis = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(analysis)
+            summary = analysis.analyze(manifest_path)
+            if args.figure == "6":
+                comparisons = []
+                for load in RAMP_LOADS:
+                    rows = {r["policy"]: r for r in summary if r["load"] == load}
+                    comparisons.append({
+                        "load": load, "wrr_errors_per_s": rows["wrr"]["errors_per_s"],
+                        "prequal_errors_per_s": rows["prequal"]["errors_per_s"],
+                        "wrr_p99_us": rows["wrr"]["p99_us"],
+                        "prequal_p99_us": rows["prequal"]["p99_us"],
+                        "prequal_lower_p99": rows["prequal"]["p99_us"] < rows["wrr"]["p99_us"],
+                    })
+                (output / "comparison.json").write_text(json.dumps(comparisons, indent=2) + "\n")
+        manifest["status"] = "complete"
+        write_manifest(manifest_path, manifest)
+    except BaseException as error:
+        manifest["status"] = "failed"
+        manifest["error"] = str(error)
+        write_manifest(manifest_path, manifest)
+        raise
+    print(f"Saved {manifest_path}", flush=True)
+
+
+def options(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path)
+    parser.add_argument("--figure", choices=("smoke", "6", "7"), default="smoke")
+    parser.add_argument("--servers", type=int, default=10)
+    parser.add_argument("--clients", type=int, default=10)
+    parser.add_argument("--workers", type=int, default=10)
+    parser.add_argument("--allocation", type=float, default=.25)
+    parser.add_argument("--burst", type=float, default=1)
+    parser.add_argument("--cost-mean", type=float, default=2562.5)
+    parser.add_argument("--cost-sd", type=float, default=2562.5)
+    parser.add_argument("--antagonist-on-ms", type=int, default=26_400)
+    parser.add_argument("--antagonist-off-ms", type=int, default=5600)
+    parser.add_argument("--phase-seconds", type=float, default=30)
+    parser.add_argument("--warmup-seconds", type=float, default=5)
+    parser.add_argument("--calibration-seconds", type=float, default=20)
+    parser.add_argument("--pool-size", type=int, default=4)
+    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--port", type=int, default=19000)
+    parser.add_argument("--out", required=True)
+    initial, _ = parser.parse_known_args(argv)
+    if initial.config:
+        with initial.config.open() as stream:
+            config = yaml.safe_load(stream)
+        known = {action.dest for action in parser._actions}
+        if not isinstance(config, dict) or set(config) - known:
+            raise ValueError("config must be a mapping of known option names")
+        parser.set_defaults(**config)
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    try:
+        run(options())
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+        print(f"experiment failed: {error}", file=sys.stderr)
+        sys.exit(1)

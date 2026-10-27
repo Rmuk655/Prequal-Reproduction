@@ -10,3 +10,9 @@ graphify-out/
 # files
 TODO.md
 docs/course/
+
+# Keep experiment raw data locally without committing millions of generated rows.
+__pycache__/
+results/**/client-*.csv
+results/**/server-*.csv
+results/**/*.log

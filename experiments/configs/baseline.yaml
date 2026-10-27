@@ -1,0 +1,15 @@
+figure: smoke
+servers: 4
+clients: 2
+workers: 1
+allocation: 0.25
+burst: 1.0
+cost_mean: 1000
+cost_sd: 1000
+antagonist_on_ms: 1000
+antagonist_off_ms: 1000
+phase_seconds: 2
+warmup_seconds: 0.5
+calibration_seconds: 5
+pool_size: 2
+seed: 42
