@@ -62,6 +62,8 @@ namespace wg {
     int max_outstanding_per_server = 256;
     clock_utils::Duration request_timeout = std::chrono::seconds(2);
     std::string out_csv;           // empty: don't write per-request CSV
+    // All clients receive the same monotonic timestamp from the runner. This
+    // prevents process launch order from shifting the load/policy boundaries.
     int64_t start_us = 0;          // absolute steady-clock epoch; 0 starts immediately
     std::vector<PolicyPhase> policy_phases;
   };
@@ -81,11 +83,11 @@ namespace wg {
     uint64_t cost = 0;
     double latency_us = 0.0;       // scheduled arrival -> response (or timeout/failure detection)
     uint8_t status = kStatusOk;
-    std::string policy;
+    std::string policy;           // owner at dispatch, even if a reply arrives after a switch
     int64_t dispatch_us = 0;
-    double rpc_us = 0;
+    double rpc_us = 0;            // dispatch -> response, without the client scheduling delay
     uint64_t server_latency_us = 0;
-    uint64_t service_time_us = 0;
+    uint64_t service_time_us = 0;  // server execution elapsed time, without its queue wait
     uint32_t rif_at_admission = 0;
   };
 
@@ -118,8 +120,8 @@ namespace wg {
     Generator& operator=(const Generator&) = delete;
 
     // Blocks until the schedule is done and every outstanding request has
-    // completed or timed out. Writes out_csv if set (a write failure is
-    // reported on stderr, not thrown). Call once per Generator.
+    // completed or timed out. Writes out_csv if set; a write failure throws
+    // so the experiment cannot accidentally report success. Call once.
     Summary run();
 
     // Ends arrivals early (e.g. from a signal handler thread); outstanding

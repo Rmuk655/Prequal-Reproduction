@@ -47,13 +47,23 @@ alpha is frozen for all Figure 7 policies.
 
 The starting profiles reuse LoadBalancerLab's `reproduce/constants.py`:
 ten workers, a 4:1 burst/allocation ratio, and independently exponential
-antagonist intervals (Figure 6: 26.4 s ON / 5.6 s OFF; Figure 7: 2 s ON / 8 s
-OFF). Its 10.25 ms virtual work mean is scaled to 2562.5 actual CPU
+antagonist intervals (reference Figure 6: 26.4 s ON / 5.6 s OFF; Figure 7:
+2 s ON / 8 s OFF). Its 10.25 ms virtual work mean is scaled to 2562.5 actual CPU
 microseconds because this backend has a quarter-core nominal allocation
 instead of the reference's ten workers times 0.1 virtual capacity. This
 preserves per-replica nominal throughput, while fitting a physical core's
 burst envelope. The runner adjusts nominal QPS using observed CPU per
 completion and the sampled work-cost mean; it does not set QPS from alpha.
+
+The initial ten-server Figure 6 run, retained in
+`results/figure6-reference-profile`, exhausted capacity for both policies at
+high load. The reference profile provides only 1.525 times nominal capacity
+on average, less than the final offered load of 1.74. The scaled Figure 6
+config therefore uses 20 s mean OFF intervals, retaining the 26.4 s ON mean,
+4:1 burst ratio, work distribution and identical conditions for both policies.
+Its mean available capacity is 2.293 times nominal. This is a documented
+single-host profile adjustment, not an exact reproduction of Google's unknown
+antagonist workload.
 
 Allocation and burst are physical CPU-seconds per wall second for the whole
 backend, not per worker. Work threads share that budget. During independently
@@ -78,6 +88,12 @@ absolute errors per second, and measured backend CPU distributions. Phase
 summary rows exclude the configured initial warmup of each phase; the timeline
 retains transitions. Existing backend backlog intentionally survives a policy
 switch.
+
+The paper runs explicitly use `--wrr-weight-mode cpu`: successful backend
+QPS divided by measured CPU utilization. The previous adaptive WRR remains
+available as `--wrr-weight-mode latency`: its weights depend on success
+fraction divided by observed latency. Both use the same smooth WRR scheduler.
+The latency-based variant is useful for comparison but is not the paper's WRR.
 
 Figure 7 uses all nine policies at 70% and 90%, with Q_RIF=0.75. Each trial
 starts fresh backends and clients. Matched seeds reproduce the workload and

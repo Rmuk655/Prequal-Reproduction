@@ -317,6 +317,8 @@ namespace wg {
         }
         // If we fell behind, overdue arrivals go out back to back; their
         // latency still counts from `due`.
+        // Use the scheduled arrival, not today's dispatch time: a late client
+        // must not move old requests into the next policy's measurements.
         while (phase < cfg_.policy_phases.size() && cfg_.policy_phases[phase].start_s <= at) {
           router_.set_policy(cfg_.policy_phases[phase].policy);
           ++phase;
@@ -610,6 +612,8 @@ namespace wg {
         record.rif_at_admission = resp.rif_at_admission;
       }
       bool ok = decoded && resp.status == wire::Status::OK;
+      // Reading replies before the timeout sweep must not turn a late reply
+      // into a success. Both paths use the same scheduled-arrival deadline.
       uint8_t status = now >= it->second.deadline ? kStatusTimeout : (ok ? kStatusOk : kStatusError);
       complete(s, it, status, now, done);
     }
