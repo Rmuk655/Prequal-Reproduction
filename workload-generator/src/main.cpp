@@ -267,8 +267,9 @@ int main(int argc, char* argv[]) {
     wg::Summary s = gen.run();
     g_generator.store(nullptr);
     router->stop();
-    wg::print_summary(std::cout, s);
     const auto probes = router->probe_stats();
+    s.probes_sent = probes.sent;
+    wg::print_summary(std::cout, s);
     std::cout << "probe_replies received=" << probes.received << " failed=" << probes.failed << "\n";
   } catch (const std::exception& e) {
     g_generator.store(nullptr);

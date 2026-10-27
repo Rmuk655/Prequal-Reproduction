@@ -301,6 +301,42 @@ Prequal probes at 70%, and 18,490 versus 18,263 at 90%: differences of 1.0%
 and 1.2%. All sent probes received replies; Prequal recorded one additional
 failed attempt at 70%. These short runs verify traffic, not latency rankings.
 
+### Completed budget-matched comparison
+
+`results/figure7-yarp-budget-matched` contains the complete nine-policy Figure 7
+panel, 55-second trials with five-second warmup, and seeds 401-403. It uses ten
+servers and ten clients, pool six, three probes/query, Q_RIF=.5, Linear
+lambda=.5, and the earlier 8x antagonist with 2 s mean ON / 8 s mean OFF.
+`results/figure7-yarp-fixed-control` repeats YARP alone with the same seeds,
+workload and frozen calibration, but the original 500 ms polling interval.
+All 60 trials completed without measured request failures.
+
+| Policy | Mean p99 at 70% (ms) | Mean p99 at 90% (ms) |
+|---|---:|---:|
+| Random | 1671 | 2769 |
+| RR | 1916 | 2809 |
+| WRR | 1692 | 2855 |
+| LL | 510 | 492 |
+| LL-Po2C | 546 | 561 |
+| YARP, matched budget | 481 | 474 |
+| YARP, fixed 500 ms | 719 | 830 |
+| Linear | 393 | 371 |
+| C3 | 408 | 411 |
+| Prequal | 408 | 404 |
+
+Matching YARP's budget reduced its mean p99 by 33% at 70% and 43% at 90%.
+It now beats LL-Po2C at both loads, resolving that earlier qualitative
+disagreement. Linear still leads and LL-Po2C still trails LL: this is not a
+complete reproduction of the paper's ranking or evidence of a consistent
+3-8% Prequal advantage.
+
+`probe-budget.csv` preserves per-seed counters. Matched YARP/Prequal sent ratios
+range from .9894 to 1.0065, within 1.1% of equality, with no failed probe attempts.
+The saved client version sampled sent counters just before shutdown and reply
+counters just after shutdown, so a few rows have slightly more replies than
+the earlier sent snapshot. These original observations are retained. New runs
+sample both counters after stopping the poller.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
