@@ -114,6 +114,12 @@ antagonist paths, but all policies remain subject to actual OS scheduling.
 Trial order is shuffled deterministically. The figure displays p90 and p99,
 with a 1.25-second display ceiling and a five-second actual deadline. A finite
 value above the display ceiling is labelled with its value, not `TO`.
+Rendering follows the paper's layout: horizontal policy-colored bars grouped
+by load, a top latency axis in milliseconds, dark p90/light p99 segments, and
+a bottom policy legend. Figure 6 uses microsecond latency ticks, elapsed
+minute:second time axes, gray WRR phases, and a yellow-to-red CPU histogram
+with a sample-count colorbar. Its CPU axis retains the full measured range
+rather than hiding values above the paper's 250% display.
 Repeats, when requested, retain separate summary rows and plot mean per-repeat
 quantiles rather than pooling away variability.
 

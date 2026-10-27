@@ -103,11 +103,19 @@ def cpu_samples(trial, allocation):
     return samples
 
 
+def save_plot(figure, output, name):
+    figure.savefig(output / f"{name}.png", dpi=180)
+    path = output / f"{name}.svg"
+    figure.savefig(path)
+    path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
+
+
 def plot_figure6(manifest, output):
     import matplotlib.pyplot as plt
-    from matplotlib.colors import LogNorm
+    from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
-    fig, axes = plt.subplots(3, 1, figsize=(14, 8), sharex=True, constrained_layout=True)
+    fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
+    fig.subplots_adjust(left=.14, right=.88, top=.85, bottom=.11, hspace=.65)
     trial = manifest["trials"][0]
     records = read_requests(trial["path"])
     bins = {}
@@ -117,67 +125,125 @@ def plot_figure6(manifest, output):
     for second, rows in sorted(bins.items()):
         times.append(second + .5)
         points.append(aggregate(rows, 1, manifest["deadline_us"]))
-    for name in QUANTILES:
+    for name, color in zip(QUANTILES, ("#ff4444", "#66bb44", "#4488ff", "#aa44ff")):
         label = "p99.9" if name == "p999" else name
-        axes[0].plot(times, [p[name + "_us"] / 1000 for p in points], label=label, linewidth=1)
-    axes[0].set(yscale="log", ylim=(1, 5000), ylabel="Latency (ms)")
-    axes[0].legend(ncol=4, loc="upper left")
-    axes[1].plot(times, [p["errors_per_s"] for p in points], color="firebrick", linewidth=1)
+        axes[0].plot(times, [p[name + "_us"] for p in points],
+                     label=label, color=color, linewidth=.8)
+    minimum = min(p["p50_us"] for p in points)
+    axes[0].set(yscale="log", ylim=(max(1, minimum * .8), 5_500_000), ylabel="Latency (us)")
+    axes[0].yaxis.set_major_locator(FixedLocator(
+        [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1e6, 2e6, 5e6]
+    ))
+    axes[0].yaxis.set_major_formatter(FuncFormatter(
+        lambda value, _: f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1000:g}k"
+    ))
+    axes[0].legend(ncol=4, loc="lower center", bbox_to_anchor=(.5, 1), frameon=False, fontsize=8)
+    axes[1].plot(times, [p["errors_per_s"] for p in points], color="#ff4444", linewidth=.8)
     axes[1].set(ylabel="Errors / second")
+    axes[1].set_ylim(bottom=0)
     samples = cpu_samples(trial, manifest["settings"]["allocation"])
     if not samples:
         raise ValueError("no backend CPU samples")
-    axes[2].hist2d(
+    duration = trial["phases"][-1]["end_s"]
+    # Keep the real burst range, even when it exceeds the paper's 250% axis.
+    upper_cpu = max(250, math.ceil(max(u for _, u in samples) / 50) * 50)
+    heatmap = axes[2].hist2d(
         [t for t, _ in samples], [u for _, u in samples],
-        bins=(max(1, math.ceil(trial["phases"][-1]["end_s"])), 60),
-        range=((0, trial["phases"][-1]["end_s"]), (0, 420)),
-        cmap="Blues", norm=LogNorm(vmin=1), rasterized=True,
+        bins=(max(1, math.ceil(duration)), upper_cpu),
+        range=((0, duration), (0, upper_cpu)),
+        cmap="YlOrRd", cmin=1, vmin=0, rasterized=True,
     )
-    axes[2].set(ylabel="Measured CPU (% allocation)", xlabel="Elapsed time (s)")
+    axes[2].set(ylabel="CPU (% of allocation)")
+    axes[2].yaxis.set_major_locator(MultipleLocator(50))
+    bounds = axes[2].get_position()
+    colorbar = fig.add_axes([bounds.x1 + .015, bounds.y0, .018, bounds.height])
+    fig.colorbar(heatmap[3], cax=colorbar, label="Samples / bin")
+    for ax, caption in zip(axes, ("(a) Tail Latency", "(b) Errors",
+                                  "(c) Distribution of CPU Utilization")):
+        ax.set_xlim(0, duration)
+        ax.grid(linestyle=(0, (2, 3)), alpha=.4)
+        ax.set_axisbelow(True)
+        ax.tick_params(labelbottom=True, labelsize=8)
+        ax.xaxis.set_major_formatter(FuncFormatter(
+            lambda seconds, _: f"{int(seconds) // 60:02d}:{int(seconds) % 60:02d}"
+        ))
+        ax.text(.5, -.28, caption, transform=ax.transAxes,
+                ha="center", fontfamily="serif", fontsize=13)
     for phase in trial["phases"]:
         for ax in axes:
             if phase["policy"] == "wrr":
                 ax.axvspan(phase["start_s"], phase["end_s"], color="gray", alpha=.17, zorder=-1)
         if phase["policy"] == "wrr":
             axes[0].text(
-                phase["start_s"], 1.02, f'{phase["load"]:.0%}',
+                phase["end_s"],
+                1.18, f'{phase["load"]:.0%}',
                 transform=axes[0].get_xaxis_transform(), fontsize=9,
+                ha="center", fontfamily="serif",
             )
-    fig.suptitle("Figure 6 - scaled real-process reproduction (gray: WRR; white: Prequal)")
-    fig.savefig(output / "figure6.png", dpi=180)
-    fig.savefig(output / "figure6.svg")
+    above = next((p["start_s"] for p in trial["phases"] if p["load"] >= 1), None)
+    if above is not None:
+        for ax in axes:
+            ax.axvline(above, color="gray", linestyle="--", linewidth=2, alpha=.5)
+        axes[0].text(above / 2, 1.32, "Below Allocation", ha="center",
+                     transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
+        axes[0].text((above + duration) / 2, 1.32, "Above Allocation", ha="center",
+                     transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
+    fig.suptitle("Scaled real-process measurements (gray: WRR; white: Prequal)", fontsize=10)
+    fig.text(.51, .02, "Elapsed time (mm:ss)", ha="center", fontsize=9)
+    save_plot(fig, output, "figure6")
     plt.close(fig)
 
 
 def plot_figure7(summary, output, label=""):
     import matplotlib.pyplot as plt
+    from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5), sharey=True, constrained_layout=True)
-    for ax, load in zip(axes, (.7, .9)):
-        for i, policy in enumerate(POLICIES):
+    policies = ["round_robin", "random", *POLICIES[2:]]
+    labels = ["RoundRobin", "Random", "WeightedRR", "LeastLoaded", "LL-Po2C",
+              "YARP-Po2C", "Linear", "C3", "Prequal"]
+    colors = ["#990000", "#995000", "#ccaa00", "#339900", "#3366cc",
+              "#880088", "#666699", "#338888", "#888888"]
+    fig, ax = plt.subplots(figsize=(7, 9))
+    fig.subplots_adjust(left=.16, right=.83, top=.89, bottom=.19)
+    for group, load in enumerate((.7, .9)):
+        for i, (policy, color) in enumerate(zip(policies, colors)):
             rows = [r for r in summary if r["policy"] == policy and abs(r["load"] - load) < 1e-6]
             if not rows:
                 raise ValueError(f"missing Figure 7 trial: {policy} at {load}")
             # Show each repeat's quantile, not a pooled distribution hiding variability.
-            p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1e6
-            p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1e6
-            ax.bar(i, min(p99, 1.25), color="#b4cfe5")
-            ax.bar(i, min(p90, 1.25), color="#315e86")
-            if any(r["p99_timeout"] for r in rows):
-                ax.text(i, 1.21, "TO", ha="center", fontsize=8)
-            elif any(r["p99_censored"] for r in rows):
-                ax.text(i, 1.21, "ERR", ha="center", fontsize=8)
-            elif p99 > 1.25:
-                ax.text(i, 1.21, f"{p99:.2f}s", ha="center", fontsize=7, rotation=90)
-        ax.set(xticks=range(9), xticklabels=LABELS, ylim=(0, 1.25), title=f"Load {load:.0%}")
-        ax.tick_params(axis="x", rotation=55)
-    axes[0].set_ylabel("Latency (s)")
-    axes[1].legend(handles=[Patch(color="#315e86", label="p90"), Patch(color="#b4cfe5", label="p99")])
-    title = "Figure 7 - scaled real-process reproduction (mean per-repeat quantiles)"
-    fig.suptitle(f"{title}\n{label}" if label else title)
-    fig.savefig(output / "figure7.png", dpi=180)
-    fig.savefig(output / "figure7.svg")
+            p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1000
+            p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1000
+            y = group * 10 + i
+            light = tuple(.75 + .25 * component for component in to_rgb(color))
+            ax.barh(y, min(p99, 1250), color=light, height=1, zorder=2)
+            ax.barh(y, min(p90, 1250), color=color, height=1, zorder=3)
+            for name, value in (("p90", p90), ("p99", p99)):
+                text = f"{value:.0f}"
+                if any(r[name + "_timeout"] for r in rows):
+                    text = "TO"
+                elif any(r[name + "_censored"] for r in rows):
+                    text = "ERR"
+                inside = name == "p90" and value >= 60
+                x = min(value, 1250) - 12 if inside else min(value, 1250) + 10
+                ax.text(x, y, text, va="center", ha="right" if inside else "left",
+                        color="white" if inside else "black", fontsize=9, fontweight="bold")
+    ax.set(xlim=(0, 1250), ylim=(18.8, -.8), xticks=range(200, 1250, 200),
+           yticks=(4, 14), yticklabels=("70%", "90%"),
+           xlabel="Latency (ms)", ylabel="Load (% of allocation)")
+    ax.xaxis.set_label_position("top")
+    ax.xaxis.tick_top()
+    ax.grid(axis="x", linestyle=(0, (4, 4)), color="black", alpha=.6, zorder=0)
+    ax.spines[["right", "bottom"]].set_visible(False)
+    ax.tick_params(axis="y", length=0, labelsize=13)
+    ax.legend(handles=[Patch(color=c, label=n) for c, n in zip(colors, labels)],
+              loc="upper center", bbox_to_anchor=(.5, -.035), ncol=3, frameon=False,
+              columnspacing=.8, handlelength=1.5, fontsize=10)
+    fig.suptitle(label or "Scaled real-process measurements", fontsize=10)
+    fig.text(.5, .025, "Dark: p90; light: p99. Mean per-repeat percentiles.\n"
+             "Bars truncate at 1250 ms; TO/ERR marks a censored repeat.",
+             ha="center", fontsize=9)
+    save_plot(fig, output, "figure7")
     plt.close(fig)
 
 

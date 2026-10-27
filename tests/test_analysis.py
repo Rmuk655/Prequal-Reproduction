@@ -3,6 +3,7 @@ import csv
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 spec = importlib.util.spec_from_file_location(
@@ -13,6 +14,28 @@ spec.loader.exec_module(analysis)
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_horizontal_chart_preserves_finite_values_beyond_display_limit(self):
+        import matplotlib.pyplot as plt
+        rows = []
+        for load in (.7, .9):
+            for policy in analysis.POLICIES:
+                rows.append({
+                    "policy": policy, "load": load, "p90_us": 100000, "p99_us": 2000000,
+                    "p90_timeout": False, "p90_censored": False,
+                    "p99_timeout": policy == "random", "p99_censored": policy == "random",
+                })
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(plt, "close"):
+                analysis.plot_figure7(rows, Path(directory))
+                figure = plt.gcf()
+        ax = figure.axes[0]
+        self.assertEqual(ax.get_xlabel(), "Latency (ms)")
+        self.assertEqual(ax.get_xlim(), (0, 1250))
+        self.assertIn("2000", [text.get_text() for text in ax.texts])
+        self.assertIn("TO", [text.get_text() for text in ax.texts])
+        self.assertTrue(all(bar.get_width() <= 1250 for bar in ax.patches))
+        plt.close(figure)
+
     def test_timeouts_are_not_removed_from_tail(self):
         rows = [{"status": "0", "latency_us": "100"}] * 98 + [
             {"status": "2", "latency_us": "5000100"},
