@@ -2,6 +2,8 @@
 #include <chrono>
 #include <cstdint>
 #include <memory>
+#include <map>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -74,12 +76,15 @@ namespace lb {
 
     void start();
     void stop();
+    void set_policy(const std::string& name);
 
     // Server index to send the next query to, -1 if none.
     int route();
     // Must be paired 1:1 (on_complete also for errors/timeouts/connection failures).
     void on_send(int server);
-    void on_complete(int server, double latency_us, bool ok);
+    void on_complete(int server, double latency_us, bool ok, double rpc_us = 0,
+                     double server_us = 0, double service_us = 0,
+                     const std::string& dispatch_policy = "");
 
     const std::vector<ServerInfo>& servers() const { return servers_; }
     ServerState& state() { return state_; }
@@ -95,7 +100,10 @@ namespace lb {
     RouterConfig cfg_;
     std::shared_ptr<transport::Transport> transport_;
     ServerState state_;
-    std::unique_ptr<Policy> policy_;
+    std::unique_ptr<Policy> create_policy(const std::string& name);
+    mutable std::mutex policy_mu_;
+    std::map<std::string, std::unique_ptr<Policy>> policies_;
+    Policy* policy_ = nullptr;
     bool started_ = false;
   };
 

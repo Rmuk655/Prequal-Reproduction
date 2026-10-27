@@ -46,6 +46,9 @@ namespace lb {
     virtual void on_complete(int server, double latency_us, bool ok) {
       (void)server; (void)latency_us; (void)ok;
     }
+    virtual void on_response(int server, double rpc_us, double server_us, double service_us) {
+      (void)server; (void)rpc_us; (void)server_us; (void)service_us;
+    }
     virtual std::string name() const = 0;
     virtual void start() {}
     virtual void stop() {}

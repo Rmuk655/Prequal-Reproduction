@@ -62,7 +62,8 @@ namespace wg {
     struct Pending {
       size_t record;               // index into records
       TimePoint scheduled;         // latency is measured from here
-      TimePoint deadline;          // send time + request_timeout
+      TimePoint deadline;          // scheduled arrival + request_timeout
+      TimePoint dispatched;
     };
 
     // One pipelined query connection per server. Everything here is guarded by
@@ -90,6 +91,10 @@ namespace wg {
       int server;
       double latency_us;
       bool ok;
+      double rpc_us = 0;
+      double server_us = 0;
+      double service_us = 0;
+      std::string policy;
     };
 
     /*
@@ -197,7 +202,9 @@ namespace wg {
       for (size_t i = 0; i < std::min(n, kMaxConnectors); ++i)
         connectors.emplace_back([this] { connector_loop(); });
 
-      TimePoint start = Clock::now();
+      TimePoint start = cfg_.start_us > 0
+          ? TimePoint(std::chrono::duration_cast<Duration>(std::chrono::microseconds(cfg_.start_us)))
+          : Clock::now();
       std::exception_ptr err;
       try {
         dispatch_loop(start);
@@ -300,6 +307,7 @@ namespace wg {
       };
 
       double at = next_arrival();
+      size_t phase = 0;
       while (at >= 0.0 && !stop_.load()) {
         TimePoint due = start + std::chrono::duration_cast<Duration>(std::chrono::duration<double>(at));
         TimePoint now = Clock::now();
@@ -309,6 +317,10 @@ namespace wg {
         }
         // If we fell behind, overdue arrivals go out back to back; their
         // latency still counts from `due`.
+        while (phase < cfg_.policy_phases.size() && cfg_.policy_phases[phase].start_s <= at) {
+          router_.set_policy(cfg_.policy_phases[phase].policy);
+          ++phase;
+        }
         dispatch_one(start, due, costs.sample());
         at = next_arrival();
       }
@@ -319,7 +331,8 @@ namespace wg {
     }
 
     void Run::dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost) {
-      int s = router_.route();
+      TimePoint dispatched = Clock::now();
+      int s = dispatched < scheduled + cfg_.request_timeout ? router_.route() : -1;
       std::vector<Completion> done;
       {
         std::lock_guard<std::mutex> lk(mu_);
@@ -330,7 +343,10 @@ namespace wg {
         rec.scheduled_us = std::chrono::duration_cast<std::chrono::microseconds>(scheduled - start).count();
         rec.server = (s >= 0 && static_cast<size_t>(s) < conns_.size()) ? s : -1;
         rec.cost = cost;
-        rec.status = kStatusDropped;
+        rec.policy = router_.policy_name();
+        rec.dispatch_us = std::chrono::duration_cast<std::chrono::microseconds>(dispatched - start).count();
+        rec.status = dispatched >= scheduled + cfg_.request_timeout ? kStatusTimeout : kStatusDropped;
+        rec.latency_us = rec.status == kStatusTimeout ? us_between(scheduled, now) : 0;
         records_.push_back(rec);
         if (rec.server < 0) return;
 
@@ -344,11 +360,11 @@ namespace wg {
           RequestRecord& r = records_[idx];
           r.status = kStatusError;
           r.latency_us = us_between(scheduled, now);
-          done.push_back({s, r.latency_us, false});
+          done.push_back({s, r.latency_us, false, 0, 0, 0, r.policy});
           connect_cv_.notify_all();
         } else {
           records_[idx].status = kStatusError;   // overwritten on completion
-          c.pending.emplace(idx, Pending{idx, scheduled, now + cfg_.request_timeout});
+          c.pending.emplace(idx, Pending{idx, scheduled, scheduled + cfg_.request_timeout, dispatched});
           ++total_pending_;
           wire::append_frame(c.out, wire::make_query(idx, cost));
           flush(s, now, done);
@@ -500,7 +516,10 @@ namespace wg {
       RequestRecord& r = records_[it->second.record];
       r.status = status;
       r.latency_us = us_between(it->second.scheduled, now);
-      done.push_back({static_cast<int>(s), r.latency_us, status == kStatusOk});
+      r.rpc_us = us_between(it->second.dispatched, now);
+      done.push_back({static_cast<int>(s), r.latency_us, status == kStatusOk,
+                     r.rpc_us, static_cast<double>(r.server_latency_us),
+                     static_cast<double>(r.service_time_us), r.policy});
       c.pending.erase(it);
       --total_pending_;
     }
@@ -583,8 +602,16 @@ namespace wg {
       auto it = c.pending.find(f.request_id);
       if (it == c.pending.end()) return;   // late reply to a request that already timed out
       wire::QueryResp resp;
-      bool ok = wire::decode_payload(f.payload, resp) && resp.status == wire::Status::OK;
-      complete(s, it, ok ? kStatusOk : kStatusError, now, done);
+      bool decoded = wire::decode_payload(f.payload, resp);
+      if (decoded) {
+        auto& record = records_[it->second.record];
+        record.server_latency_us = resp.server_latency_us;
+        record.service_time_us = resp.service_time_us;
+        record.rif_at_admission = resp.rif_at_admission;
+      }
+      bool ok = decoded && resp.status == wire::Status::OK;
+      uint8_t status = now >= it->second.deadline ? kStatusTimeout : (ok ? kStatusOk : kStatusError);
+      complete(s, it, status, now, done);
     }
 
     void Run::expire(TimePoint now, std::vector<Completion>& done) {
@@ -597,7 +624,8 @@ namespace wg {
     }
 
     void Run::finish(const std::vector<Completion>& done) {
-      for (const auto& d : done) router_.on_complete(d.server, d.latency_us, d.ok);
+      for (const auto& d : done)
+        router_.on_complete(d.server, d.latency_us, d.ok, d.rpc_us, d.server_us, d.service_us, d.policy);
     }
 
     void Run::wake() {
@@ -626,7 +654,7 @@ namespace wg {
       s = r.execute();
     }
     if (!cfg_.out_csv.empty() && !write_csv(cfg_.out_csv, records_)) {
-      std::cerr << "workload_generator: failed to write " << cfg_.out_csv << "\n";
+      throw std::runtime_error("workload_generator: failed to write " + cfg_.out_csv);
     }
     return s;
   }
@@ -670,11 +698,14 @@ namespace wg {
   bool write_csv(const std::string& path, const std::vector<RequestRecord>& records) {
     std::ofstream out(path);
     if (!out) return false;
-    out << "id,scheduled_us,server,cost,latency_us,status\n";
+    out << "id,scheduled_us,server,cost,latency_us,status,policy,dispatch_us,rpc_us,"
+           "server_latency_us,service_time_us,rif_at_admission\n";
     out << std::fixed << std::setprecision(1);
     for (const auto& r : records) {
       out << r.id << ',' << r.scheduled_us << ',' << r.server << ',' << r.cost << ','
-          << r.latency_us << ',' << static_cast<unsigned>(r.status) << '\n';
+          << r.latency_us << ',' << static_cast<unsigned>(r.status) << ',' << r.policy << ','
+          << r.dispatch_us << ',' << r.rpc_us << ',' << r.server_latency_us << ','
+          << r.service_time_us << ',' << r.rif_at_admission << '\n';
     }
     out.flush();
     return static_cast<bool>(out);

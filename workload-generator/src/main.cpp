@@ -41,6 +41,8 @@ namespace {
       "  --max-outstanding N    per-server outstanding cap; extra requests are dropped,\n"
       "                         0 = unlimited (default 256)\n"
       "  --out FILE             write one CSV row per request\n"
+      "  --start-us N           shared absolute monotonic start (microseconds)\n"
+      "  --policy-phases SPEC   timed policies, e.g. \"0:wrr,30:prequal\"\n"
       "\n"
       "Load balancer:\n"
       "  --policy NAME          one of: POLICIES (default prequal)\n"
@@ -71,7 +73,7 @@ namespace {
       "cost_mean", "cost_sd", "seed", "out", "timeout_ms", "max_outstanding",
       "q_rif", "r_probe", "r_remove", "delta", "pool_size", "min_select_size", "probe_max_age_ms",
       "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
-      "cooldown_ms", "wrr_dynamic",
+      "cooldown_ms", "wrr_dynamic", "start_us", "policy_phases",
   };
 
   std::string usage() {
@@ -175,6 +177,31 @@ namespace {
     o.gen.max_outstanding_per_server = static_cast<int>(cap);
 
     o.gen.out_csv = cfg.get_string("out", "");
+    o.gen.start_us = cfg.get_int("start_us", 0);
+    if (o.gen.start_us < 0 || o.gen.start_us > INT64_MAX / 1000)
+      throw std::runtime_error("--start-us out of range");
+    if (cfg.has("policy_phases")) {
+      std::stringstream phases(cfg.get_string("policy_phases"));
+      std::string item;
+      double previous = -1;
+      while (std::getline(phases, item, ',')) {
+        auto colon = item.find(':');
+        if (colon == std::string::npos) throw std::runtime_error("invalid --policy-phases");
+        config::Config phase;
+        phase.set("start", item.substr(0, colon));
+        double at = phase.get_double("start", -1);
+        std::string policy = item.substr(colon + 1);
+        bool valid = false;
+        for (const auto& name : lb::policy_names()) valid |= name == policy;
+        if (!valid || at < 0 || at <= previous || at >= o.gen.schedule.total_seconds())
+          throw std::runtime_error("invalid policy name/time in --policy-phases");
+        if (o.gen.policy_phases.empty() && at != 0)
+          throw std::runtime_error("--policy-phases must begin at zero");
+        o.gen.policy_phases.push_back({at, policy});
+        previous = at;
+      }
+      if (o.gen.policy_phases.empty()) throw std::runtime_error("empty --policy-phases");
+    }
     return o;
   }
 

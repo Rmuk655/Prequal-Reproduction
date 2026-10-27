@@ -100,7 +100,11 @@ namespace lb {
                              : std::shared_ptr<transport::Transport>(transport::make_tcp())),
         state_(servers_.size(), state_params(cfg_)) {
     cfg_.pool.num_servers = servers_.size();
+    policies_[cfg_.policy] = create_policy(cfg_.policy);
+    policy_ = policies_.at(cfg_.policy).get();
+  }
 
+  std::unique_ptr<Policy> Router::create_policy(const std::string& name) {
     PolicyDeps deps;
     deps.servers = &servers_;
     deps.state = &state_;
@@ -109,41 +113,77 @@ namespace lb {
     deps.probe = cfg_.probe;
     deps.seed = cfg_.seed;
     deps.wrr_dynamic = cfg_.wrr_dynamic;
-    policy_ = make_policy(cfg_.policy, deps);   // throws std::invalid_argument on unknown name
+    return make_policy(name, deps);
   }
 
   Router::~Router() { stop(); }
 
   void Router::start() {
+    std::lock_guard<std::mutex> lk(policy_mu_);
     if (started_) return;
     policy_->start();
     started_ = true;
   }
 
   void Router::stop() {
+    std::lock_guard<std::mutex> lk(policy_mu_);
     if (!started_) return;
-    policy_->stop();
+    for (auto& entry : policies_) entry.second->stop();
     started_ = false;
   }
 
-  int Router::route() { return policy_->select(); }
+  void Router::set_policy(const std::string& name) {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    if (name == policy_->name()) return;
+    auto it = policies_.find(name);
+    if (it == policies_.end()) it = policies_.emplace(name, create_policy(name)).first;
+    if (started_) {
+      policy_->stop();
+      it->second->start();
+    }
+    policy_ = it->second.get();
+  }
+
+  int Router::route() {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    return policy_->select();
+  }
 
   // Out-of-range indices (e.g. -1 from route() with nothing to pick) are
   // ignored, so callers can pair on_send/on_complete unconditionally.
   void Router::on_send(int server) {
     if (server < 0 || static_cast<size_t>(server) >= servers_.size()) return;
+    std::lock_guard<std::mutex> lk(policy_mu_);
     state_.on_send(server);
     policy_->on_send(server);
   }
 
-  void Router::on_complete(int server, double latency_us, bool ok) {
+  void Router::on_complete(int server, double latency_us, bool ok, double rpc_us,
+                           double server_us, double service_us, const std::string& dispatch_policy) {
     if (server < 0 || static_cast<size_t>(server) >= servers_.size()) return;
+    std::lock_guard<std::mutex> lk(policy_mu_);
     state_.on_complete(server, latency_us, ok);
-    policy_->on_complete(server, latency_us, ok);
+    Policy* owner = policy_;
+    if (!dispatch_policy.empty()) owner = policies_.at(dispatch_policy).get();
+    owner->on_complete(server, latency_us, ok);
+    if (ok) owner->on_response(server, rpc_us, server_us, service_us);
   }
 
-  std::string Router::policy_name() const { return policy_->name(); }
+  std::string Router::policy_name() const {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    return policy_->name();
+  }
 
-  ProbeStats Router::probe_stats() const { return policy_->probe_stats(); }
+  ProbeStats Router::probe_stats() const {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    ProbeStats total;
+    for (const auto& entry : policies_) {
+      const auto s = entry.second->probe_stats();
+      total.sent += s.sent;
+      total.received += s.received;
+      total.failed += s.failed;
+    }
+    return total;
+  }
 
 }

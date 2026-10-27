@@ -51,6 +51,10 @@
 namespace wg {
 
   struct GeneratorConfig {
+    struct PolicyPhase {
+      double start_s;
+      std::string policy;
+    };
     RampSchedule schedule;
     double cost_mean = 1000.0;
     double cost_sd = 1000.0;
@@ -58,6 +62,8 @@ namespace wg {
     int max_outstanding_per_server = 256;
     clock_utils::Duration request_timeout = std::chrono::seconds(2);
     std::string out_csv;           // empty: don't write per-request CSV
+    int64_t start_us = 0;          // absolute steady-clock epoch; 0 starts immediately
+    std::vector<PolicyPhase> policy_phases;
   };
 
   // RequestRecord::status values.
@@ -75,6 +81,12 @@ namespace wg {
     uint64_t cost = 0;
     double latency_us = 0.0;       // scheduled arrival -> response (or timeout/failure detection)
     uint8_t status = kStatusOk;
+    std::string policy;
+    int64_t dispatch_us = 0;
+    double rpc_us = 0;
+    uint64_t server_latency_us = 0;
+    uint64_t service_time_us = 0;
+    uint32_t rif_at_admission = 0;
   };
 
   struct Summary {

@@ -169,9 +169,10 @@ TEST(write_csv_format) {
   while (std::getline(in, line)) lines.push_back(line);
   std::remove(path.c_str());
   REQUIRE(lines.size() == 4u);
-  CHECK_EQ(lines[0], std::string("id,scheduled_us,server,cost,latency_us,status"));
+  CHECK_EQ(lines[0], std::string("id,scheduled_us,server,cost,latency_us,status,policy,"
+                               "dispatch_us,rpc_us,server_latency_us,service_time_us,rif_at_admission"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
-  CHECK(lines[3].back() == '2');   // status printed as a number, not a char
+  CHECK(lines[3].find(",1.5,2,") != std::string::npos);
 
   CHECK(!wg::write_csv("/nonexistent/dir/out.csv", recs));
 }
@@ -187,6 +188,50 @@ TEST(print_summary_mentions_key_fields) {
   CHECK(!out.empty());
   CHECK(out.find("123") != std::string::npos);
   CHECK(out.find("4567") != std::string::npos);
+}
+
+TEST(policy_phases_preserve_dispatch_owner_and_timing) {
+  test_support::FakeBackend backend;
+  backend.set_fixed_delay(30ms);
+  REQUIRE(backend.start());
+  std::shared_ptr<transport::Transport> transport = transport::make_tcp();
+  lb::Router router(servers_for({backend.endpoint()}), router_config("round_robin"), transport);
+  auto cfg = gen_config(300, 150ms);
+  cfg.policy_phases = {{0, "round_robin"}, {.075, "random"}};
+  cfg.start_us = std::chrono::duration_cast<std::chrono::microseconds>(
+      (clock_utils::now() + 50ms).time_since_epoch()).count();
+  wg::Generator gen(cfg, router, transport);
+  router.start();
+  auto result = gen.run();
+  router.stop();
+  bool before = false, after = false;
+  for (const auto& r : gen.records()) {
+    if (r.scheduled_us < 75000) {
+      CHECK_EQ(r.policy, std::string("round_robin"));
+      before = true;
+    } else {
+      CHECK_EQ(r.policy, std::string("random"));
+      after = true;
+    }
+    CHECK(r.dispatch_us >= r.scheduled_us);
+    CHECK(r.rpc_us <= r.latency_us);
+    CHECK_EQ(r.server_latency_us, 30000u);
+  }
+  CHECK(before && after);
+  check_bookkeeping(gen, result, router);
+}
+
+TEST(csv_failure_fails_the_run) {
+  test_support::FakeBackend backend;
+  REQUIRE(backend.start());
+  std::shared_ptr<transport::Transport> transport = transport::make_tcp();
+  lb::Router router(servers_for({backend.endpoint()}), router_config("round_robin"), transport);
+  auto cfg = gen_config(0, 1ms);
+  cfg.out_csv = "/nonexistent/mini_prequal/output.csv";
+  wg::Generator gen(cfg, router, transport);
+  bool failed = false;
+  try { gen.run(); } catch (const std::runtime_error&) { failed = true; }
+  CHECK(failed);
 }
 
 // ---------------------------------------------------------------- end to end
@@ -437,7 +482,7 @@ TEST(csv_written_by_run) {
     ++n;
   }
   std::remove(gc.out_csv.c_str());
-  CHECK_EQ(header, std::string("id,scheduled_us,server,cost,latency_us,status"));
+  CHECK(header.rfind("id,scheduled_us,server,cost,latency_us,status,policy,", 0) == 0);
   CHECK_EQ(n, 1 + s.sent + s.dropped);
 }
 
