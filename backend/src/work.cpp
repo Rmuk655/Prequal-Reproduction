@@ -15,6 +15,7 @@ uint64_t thread_cpu_ns() {
 
 void account_cpu(std::atomic<uint64_t>& total, uint64_t& checkpoint) {
   const auto now = thread_cpu_ns();
+  // Add only time since this worker's last update, so later updates do not recount it.
   total.fetch_add(now - checkpoint, std::memory_order_relaxed);
   checkpoint = now;
 }
@@ -22,10 +23,11 @@ void account_cpu(std::atomic<uint64_t>& total, uint64_t& checkpoint) {
 void run_work(uint64_t cost_us, antagonist::Capacity& capacity,
               std::atomic<uint64_t>& cpu_ns, uint64_t& checkpoint, uint64_t& hash) {
   long double remaining_ns = static_cast<long double>(cost_us) * 1000;
-  // Volatile state keeps the dependency chain observable, including under LTO.
+  // Keep hash updates observable so the compiler cannot remove the CPU work.
   volatile uint64_t state = hash;
   while (remaining_ns > 0) {
     const double rate = capacity.per_worker();
+    // Measure up to 100 CPU microseconds, then check available capacity again.
     const uint64_t slice = static_cast<uint64_t>(std::min(remaining_ns, 100000.L));
     const uint64_t start = thread_cpu_ns();
     uint64_t end = start;
@@ -36,9 +38,10 @@ void run_work(uint64_t cost_us, antagonist::Capacity& capacity,
     const uint64_t used = end - start;
     remaining_ns -= used;
     const uint64_t previous = checkpoint;
+    // Publish CPU use during long requests too, not just when a request completes.
     account_cpu(cpu_ns, checkpoint);
     // No idle credit: every CPU slice is followed by its own wall-time pause.
-    // Re-read the independent capacity schedule before the next CPU slice.
+    // At rate .25, for example, 100 us of CPU needs another 300 us of sleep.
     std::this_thread::sleep_for(std::chrono::duration<double, std::nano>(
         (checkpoint - previous) * (1.0 / rate - 1.0)));
   }

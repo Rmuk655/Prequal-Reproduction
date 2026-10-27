@@ -81,10 +81,11 @@ Options options(const config::Config& cfg) {
   return o;
 }
 
+// Readers and admitted jobs share this socket; it closes when the last owner leaves.
 struct Client {
   explicit Client(std::unique_ptr<transport::Connection> c) : connection(std::move(c)) {}
   std::unique_ptr<transport::Connection> connection;
-  std::mutex send_mutex;
+  std::mutex send_mutex;  // Keep worker and probe replies from mixing their bytes.
   bool failed = false;
   std::atomic<bool> reader_done{false};
 
@@ -175,7 +176,7 @@ class Server {
     std::shared_ptr<Client> client;
     uint64_t id, cost;
     Clock::time_point admitted;
-    uint32_t rif;
+    uint32_t rif;  // Saved at admission, not recomputed when this job starts or ends.
   };
   struct Reader {
     std::shared_ptr<Client> client;
@@ -185,6 +186,7 @@ class Server {
   Clock::time_point start_ = Clock::now();
   antagonist::Capacity capacity_;
   backend::RifTracker tracker_;
+  // Lifetime totals: completed work and actual CPU time from worker threads only.
   std::atomic<uint64_t> completed_{0}, cpu_ns_{0};
   std::unique_ptr<transport::Listener> listener_;
   std::vector<Reader> readers_;
@@ -220,6 +222,7 @@ class Server {
         }
         queue_cv_.notify_one();
       } else if (frame.type == wire::MsgType::PROBE && frame.payload.empty()) {
+        // The reader answers directly; a probe never joins the work queue or RIF.
         const auto p = tracker_.probe();
         client->send(wire::make_probe_resp(frame.request_id, p.rif, p.latency_us));
       } else if (frame.type == wire::MsgType::HEALTH && frame.payload.empty()) {
@@ -248,7 +251,9 @@ class Server {
       const auto began = Clock::now();
       backend::run_work(job.cost, capacity_, cpu_ns_, checkpoint, hash);
       const auto end = Clock::now();
+      // Both include pacing sleeps; only application latency includes queue waiting.
       const auto latency = micros(end - job.admitted), service = micros(end - began);
+      // Work is finished even if sending the reply later fails.
       tracker_.complete(job.rif, latency, end);
       completed_.fetch_add(1);
       backend::account_cpu(cpu_ns_, checkpoint);
@@ -262,6 +267,7 @@ class Server {
     for (auto it = readers_.begin(); it != readers_.end();) {
       if (it->client->reader_done.load()) {
         if (it->thread.joinable()) it->thread.join();
+        // Drop the reader's ownership; any queued/running jobs still own their socket.
         it = readers_.erase(it);
       } else {
         ++it;
@@ -271,11 +277,13 @@ class Server {
 
   void stop() {
     if (listener_) { listener_->close(); listener_.reset(); }
+    // Stop reads, not writes: already admitted jobs can still send their replies.
     for (auto& reader : readers_)
       ::shutdown(reader.client->connection->fd(), SHUT_RD);
     for (auto& reader : readers_)
       if (reader.thread.joinable()) reader.thread.join();
     readers_.clear();
+    // No reader can add jobs now; workers finish the remaining queue before exiting.
     {
       std::lock_guard<std::mutex> lock(queue_mutex_);
       draining_ = true;

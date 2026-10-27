@@ -28,9 +28,11 @@ void RifTracker::complete(uint32_t admission_rif, uint64_t latency_us, Clock::ti
 wire::ProbeResp RifTracker::probe(Clock::time_point now) {
   std::lock_guard<std::mutex> lock(mutex_);
   expire(now);
+  // Idle has no admission bucket of its own: a lone query would be admitted at RIF 1.
   const uint32_t target = std::max(1u, rif_);
   uint32_t distance = std::numeric_limits<uint32_t>::max();
   std::vector<uint64_t> latencies;
+  // Keep only the nearest admission-RIF bucket, pooling both sides on a tie.
   for (const auto& sample : samples_) {
     const uint32_t d = sample.rif > target ? sample.rif - target : target - sample.rif;
     if (d < distance) { distance = d; latencies.clear(); }

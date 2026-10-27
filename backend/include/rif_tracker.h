@@ -6,14 +6,18 @@
 #include "wire.h"
 
 namespace backend {
+// Shared by connection readers and workers; the mutex protects counts and samples.
 class RifTracker {
  public:
   using Clock = std::chrono::steady_clock;
   explicit RifTracker(std::chrono::milliseconds history = std::chrono::milliseconds(100))
       : history_(history) {}
+  // Count this query before it waits in the queue; return the count including it.
   uint32_t admit();
+  // Call once when work finishes, even if its client has disconnected.
   void complete(uint32_t admission_rif, uint64_t latency_us,
                 Clock::time_point now = Clock::now());
+  // Estimate latency from recent completions with a similar admission count.
   wire::ProbeResp probe(Clock::time_point now = Clock::now());
 
  private:
