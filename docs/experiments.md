@@ -192,6 +192,53 @@ Linear lambda=0.10 is the older optimized variant, not the paper's 0.50
 baseline or the archive's separate alpha-normalized 0.6958 diagnostic.
 Charts identify the calibrated parameters explicitly.
 
+### Staged parameter sweep
+
+```sh
+MPLBACKEND=Agg python -m experiments.sweep_figure7 \
+  --out results/figure7-sweep --budget-hours 6
+# Resume after interruption with the same committed implementation:
+MPLBACKEND=Agg python -m experiments.sweep_figure7 \
+  --out results/figure7-sweep --budget-hours 6 --resume
+```
+
+The sequential sweep keeps ten dedicated server cores and the same two client
+SMT threads. It screens 10/20/40 client processes and 1/2/10 workers per server.
+It then varies retained pool size independently of probes/query and removals,
+Q_RIF, Linear lambda, probe expiry, offered load, antagonist severity, duty
+cycle, and episode length. Pool/rate pairs must satisfy the actual positive
+reuse denominator; for example, pool=6 with two probes/query uses removal=.25,
+not the incompatible removal=1. The HCL threshold comes from recent raw probe
+history, not a forced hot/cold partition of the current pool.
+
+Screening uses seed 301 and 15-second trials with three seconds of warmup.
+It first selects common pool settings by the worst pooled policy tail, then
+optimizes Q_RIF for Prequal and lambda for Linear separately. Later environment
+screening ranks the worst Prequal/comparator p99 ratio across both loads.
+This is explicitly an exploratory search for a separating workload, not
+unbiased evidence of the paper's ranking. Low/high-load diagnostics include
+50%, 110%, and 130% without changing the final Figure 7 loads.
+
+Up to 65% of the six-hour active-time budget goes to screening. The remaining
+time is reserved for confirmation of two selected profiles on unused seeds
+401-403, all nine policies, and 70%/90% load. Confirmation trials last 55 seconds
+with five seconds of warmup. The main panels retain the paper's Linear
+lambda=.5; optimized Linear is checked separately after both panels finish.
+Incomplete or failed cells are retained and explicitly marked, never treated
+as successful measurements. Resume preserves the total elapsed budget.
+
+`sweep.json` is the restart checkpoint and `screen.csv` includes every attempted
+cell, its parameters, measured errors/tails, successful-request mean server
+queueing, total probe frames, and measured client CPU seconds. Client CPU spans
+startup, requests and drain; dividing it by recorded client wall time gives
+logical-CPU equivalents, not independent physical cores. The existing p99
+scheduled-to-dispatch delay reveals an overloaded client core. Calibrations are
+reused only within identical server/client counts, worker counts, allocation,
+burst, work distribution, calibration load, and server history settings.
+No fake network/probe delay is added.
+
+### Completed calibrated run
+
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
 completed, covering three matched seeds for every policy/load combination.
 The low-load calibration measured alpha=35.4375 ms from 652 RIF=1 observations
