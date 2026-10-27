@@ -118,6 +118,7 @@ def save_plot(figure, output, name):
 
 def plot_figure6(manifest, output):
     import matplotlib.pyplot as plt
+    from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
     fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
@@ -153,17 +154,20 @@ def plot_figure6(manifest, output):
     duration = trial["phases"][-1]["end_s"]
     # Keep the real burst range, even when it exceeds the paper's 250% axis.
     upper_cpu = max(250, math.ceil(max(u for _, u in samples) / 50) * 50)
+    colors = LinearSegmentedColormap.from_list(
+        "cpu_counts", ["#ffdd00", "#ff9900", "#ee3300", "#990000"]
+    )
     heatmap = axes[2].hist2d(
         [t for t, _ in samples], [u for _, u in samples],
-        bins=(max(1, math.ceil(duration)), upper_cpu),
+        bins=(max(1, math.ceil(duration)), upper_cpu // 5),
         range=((0, duration), (0, upper_cpu)),
-        cmap="YlOrRd", cmin=1, vmin=0, rasterized=True,
+        cmap=colors, cmin=1, vmin=0, rasterized=True,
     )
     axes[2].set(ylabel="CPU (% of allocation)")
     axes[2].yaxis.set_major_locator(MultipleLocator(50))
     bounds = axes[2].get_position()
     colorbar = fig.add_axes([bounds.x1 + .015, bounds.y0, .018, bounds.height])
-    fig.colorbar(heatmap[3], cax=colorbar, label="Samples / bin")
+    fig.colorbar(heatmap[3], cax=colorbar, label="Samples / bin (1 s x 5% CPU)")
     for ax, caption in zip(axes, ("(a) Tail Latency", "(b) Errors",
                                   "(c) Distribution of CPU Utilization")):
         ax.set_xlim(0, duration)

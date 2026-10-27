@@ -120,6 +120,8 @@ a bottom policy legend. Figure 6 uses microsecond latency ticks, elapsed
 minute:second time axes, gray WRR phases, and a yellow-to-red CPU histogram
 with a sample-count colorbar. Its CPU axis retains the full measured range
 rather than hiding values above the paper's 250% display.
+CPU histogram bins span one second and five percentage points of allocation;
+occupied bins start at bright yellow, while empty bins remain transparent.
 Repeats, when requested, retain separate summary rows and plot mean per-repeat
 quantiles rather than pooling away variability.
 
