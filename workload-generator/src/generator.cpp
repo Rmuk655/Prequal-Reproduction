@@ -275,6 +275,12 @@ namespace wg {
       const double total = sched.total_seconds();
       const double max_rate = sched.max_rate();
       const TimePoint end = start + sched.total_duration();
+      auto update_probe_rate = [&] {
+        if (router_.config().yarp_poll_ms != 0) return;
+        const double elapsed = seconds_between(start, Clock::now());
+        router_.on_rate(elapsed < 0 || elapsed >= total ? 0 : sched.rate_at(elapsed));
+      };
+      update_probe_rate();
 
       if (!(max_rate > 0.0)) {
         // Nothing to send, but still honour the schedule's length.
@@ -309,6 +315,7 @@ namespace wg {
       double at = next_arrival();
       size_t phase = 0;
       while (at >= 0.0 && !stop_.load()) {
+        update_probe_rate();
         TimePoint due = start + std::chrono::duration_cast<Duration>(std::chrono::duration<double>(at));
         TimePoint now = Clock::now();
         if (due > now) {
@@ -321,6 +328,7 @@ namespace wg {
         // must not move old requests into the next policy's measurements.
         while (phase < cfg_.policy_phases.size() && cfg_.policy_phases[phase].start_s <= at) {
           router_.set_policy(cfg_.policy_phases[phase].policy);
+          update_probe_rate();
           ++phase;
         }
         dispatch_one(start, due, costs.sample());
@@ -328,8 +336,10 @@ namespace wg {
       }
       // Hold until the schedule's end so duration/achieved_qps cover all of it.
       while (!stop_.load() && Clock::now() < end) {
+        update_probe_rate();
         std::this_thread::sleep_until(std::min(end, Clock::now() + kMaxSleep));
       }
+      if (router_.config().yarp_poll_ms == 0) router_.on_rate(0);
     }
 
     void Run::dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost) {

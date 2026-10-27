@@ -96,6 +96,7 @@ namespace lb {
     rc.linear_alpha_us = cfg.get_double("linear_alpha_us", rc.linear_alpha_us);
     rc.linear_lambda = cfg.get_double("linear_lambda", rc.linear_lambda);
     rc.c3_beta = cfg.get_double("c3_beta", rc.c3_beta);
+    rc.yarp_poll_ms = cfg.get_double("yarp_poll_ms", rc.yarp_poll_ms);
     int64_t clients = cfg.get_int("num_clients", rc.num_clients);
     require(std::isfinite(rc.linear_alpha_us) && rc.linear_alpha_us > 0,
             "linear_alpha_us must be finite and > 0");
@@ -103,6 +104,8 @@ namespace lb {
             "linear_lambda must be in [0, 1]");
     require(std::isfinite(rc.c3_beta) && rc.c3_beta > 0 && rc.c3_beta <= 1,
             "c3_beta must be in (0, 1]");
+    require(std::isfinite(rc.yarp_poll_ms) && rc.yarp_poll_ms >= 0 &&
+            rc.yarp_poll_ms <= kMaxMs, "yarp_poll_ms must be in [0, 86400000]");
     require(clients > 0 && clients <= std::numeric_limits<int>::max(),
             "num_clients must be in [1, INT_MAX]");
     rc.num_clients = static_cast<int>(clients);
@@ -135,6 +138,7 @@ namespace lb {
     deps.linear_lambda = cfg_.linear_lambda;
     deps.num_clients = cfg_.num_clients;
     deps.c3_beta = cfg_.c3_beta;
+    deps.yarp_poll_ms = cfg_.yarp_poll_ms;
     return make_policy(name, deps);
   }
 
@@ -164,6 +168,12 @@ namespace lb {
       it->second->start();
     }
     policy_ = it->second.get();
+  }
+
+  void Router::on_rate(double qps) {
+    require(std::isfinite(qps) && qps >= 0, "client QPS must be finite and nonnegative");
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    policy_->on_rate(qps);
   }
 
   int Router::route() {

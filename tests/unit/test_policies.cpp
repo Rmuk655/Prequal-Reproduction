@@ -553,6 +553,61 @@ TEST(yarp_polling_refreshes_cache_without_query_path_probes) {
   CHECK_EQ(p.select(), 1);
 }
 
+TEST(yarp_matched_budget_changes_with_offered_rate_and_pauses_without_idle_probes) {
+  test_support::FakeBackend a, b;
+  REQUIRE(a.start());
+  REQUIRE(b.start());
+  Fixture fx(2);
+  fx.servers[0].endpoint = a.endpoint();
+  fx.servers[1].endpoint = b.endpoint();
+  fx.deps.yarp_poll_ms = 0;
+  fx.deps.probe.r_probe = 1.5;
+  fx.deps.probe.idle_probe_interval = std::chrono::milliseconds(0);
+  lb::YarpPo2cPolicy p(fx.deps);
+  p.start();
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  CHECK_EQ(p.probe_stats().sent, 0u);
+  p.on_rate(100);
+  auto end = clock_utils::now() + std::chrono::milliseconds(600);
+  while (clock_utils::now() < end) {
+    p.on_rate(100); // repeated rate updates must not trigger extra polling rounds
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  auto fast = p.probe_stats().sent;
+  CHECK(fast >= 65 && fast <= 105); // 1.5 * 100 QPS * .6 seconds = 90 probes
+  p.on_rate(25);
+  std::this_thread::sleep_for(std::chrono::milliseconds(600));
+  auto slow = p.probe_stats().sent - fast;
+  CHECK(slow >= 14 && slow <= 32);
+  p.on_rate(0);
+  std::this_thread::sleep_for(std::chrono::milliseconds(30));
+  auto paused = p.probe_stats().sent;
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK_EQ(p.probe_stats().sent, paused);
+  p.stop(); // a paused poller must still wake for shutdown
+}
+
+TEST(yarp_matched_budget_includes_idle_probes_and_fixed_mode_ignores_rate) {
+  test_support::FakeBackend a, b;
+  REQUIRE(a.start());
+  REQUIRE(b.start());
+  for (double interval : {0.0, 500.0}) {
+    Fixture fx(2);
+    fx.servers[0].endpoint = a.endpoint();
+    fx.servers[1].endpoint = b.endpoint();
+    fx.deps.yarp_poll_ms = interval;
+    fx.deps.probe.idle_probe_interval = std::chrono::milliseconds(50);
+    lb::YarpPo2cPolicy p(fx.deps);
+    p.on_rate(interval == 0 ? 0 : 1000);
+    p.start();
+    std::this_thread::sleep_for(std::chrono::milliseconds(600));
+    p.stop();
+    auto probes = p.probe_stats().received;
+    if (interval == 0) CHECK(probes >= 8 && probes <= 16); // idle budget is 20 probes/s
+    else CHECK(probes >= 2 && probes <= 4);
+  }
+}
+
 TEST(least_loaded_skips_unhealthy_even_if_idle) {
   Fixture fx(3);
   fx.state.on_send(1);

@@ -168,6 +168,7 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
             "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
             "--linear-lambda", args.linear_lambda,
+            "--yarp-poll-ms", args.yarp_poll_ms,
             "--out", directory / f"client-{i}.csv",
         ]
         child, actual = processes.launch(command, topology["client_cpus"], directory / f"client-{i}.log")
@@ -270,6 +271,7 @@ def run(args, calibration=None):
         args.warmup_seconds, args.calibration_seconds, args.antagonist_on_ms, args.antagonist_off_ms,
         args.antagonist_multiplier, args.linear_lambda, args.calibration_load,
         args.r_probe, args.r_remove,
+        args.yarp_poll_ms,
     )
     if not all(math.isfinite(value) for value in numbers):
         raise ValueError("experiment numbers must be finite")
@@ -300,6 +302,8 @@ def run(args, calibration=None):
         raise ValueError("probe rate must be in (0,servers] and removal rate nonnegative")
     if not 1 <= args.probe_max_age_ms <= 86_400_000:
         raise ValueError("probe-max-age-ms must be in 1..86400000")
+    if not 0 <= args.yarp_poll_ms <= 86_400_000:
+        raise ValueError("yarp-poll-ms must be in [0,86400000]")
     if not args.loads or any(not math.isfinite(x) or x <= 0 for x in args.loads):
         raise ValueError("loads must be finite and positive")
     if len(set(args.loads)) != len(args.loads) or not args.policies or (
@@ -429,6 +433,8 @@ def options(argv=None):
     parser.add_argument("--r-probe", type=float, default=3)
     parser.add_argument("--r-remove", type=float, default=1)
     parser.add_argument("--probe-max-age-ms", type=int, default=1000)
+    parser.add_argument("--yarp-poll-ms", type=float, default=0,
+                        help="0 matches Prequal's estimated probe budget; 500 retains paper interval")
     parser.add_argument("--q-rif", type=float, default=None)
     parser.add_argument("--linear-lambda", type=float, default=.5)
     parser.add_argument("--repeats", type=int, default=1)

@@ -138,7 +138,8 @@ namespace lb {
     std::mt19937_64 rng_;
   };
 
-  // Poll all servers every 500ms for total server RIF. Picks never do I/O.
+  // Poll all servers for total server RIF. Use a fixed interval or match the
+  // estimated Prequal budget at this client's offered QPS. Picks never do I/O.
   // Missing or older-than-2s samples fall back to a uniform healthy choice.
   class YarpPo2cPolicy : public Policy {
    public:
@@ -151,6 +152,7 @@ namespace lb {
     ProbeStats probe_stats() const override;
     void on_probe(int server, uint32_t rif,
                   clock_utils::TimePoint now = clock_utils::now());
+    void on_rate(double qps) override;
 
    private:
     const std::vector<ServerInfo>* servers_;
@@ -164,6 +166,9 @@ namespace lb {
     std::mt19937_64 rng_;
     std::vector<Sample> samples_;
     std::unique_ptr<PolicyPoller> poller_;
+    double poll_ms_;
+    double probes_per_query_;
+    double idle_seconds_;
   };
 
   // Shared pool policy: Prequal uses HCL, linear minimizes

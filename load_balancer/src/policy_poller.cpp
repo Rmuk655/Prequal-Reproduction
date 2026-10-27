@@ -1,8 +1,10 @@
 #include "policy_poller.h"
 
 #include <cerrno>
+#include <cmath>
 #include <fcntl.h>
 #include <poll.h>
+#include <stdexcept>
 
 namespace lb {
   namespace {
@@ -65,12 +67,27 @@ namespace lb {
     thread_ = std::thread([this] { run(); });
   }
   void PolicyPoller::stop() {
-    stopping_ = true;
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      stopping_ = true;
+    }
     cv_.notify_all();
     if (thread_.joinable()) thread_.join();
   }
   ProbeStats PolicyPoller::stats() const {
     return {sent_.load(), received_.load(), failed_.load()};
+  }
+  void PolicyPoller::set_interval(double milliseconds) {
+    if (!std::isfinite(milliseconds) || milliseconds < 0 || milliseconds > 86'400'000)
+      throw std::runtime_error("poll interval must be in [0, 86400000] ms");
+    const auto interval = std::chrono::duration_cast<clock_utils::Duration>(
+        std::chrono::duration<double, std::milli>(milliseconds));
+    if (milliseconds > 0 && interval <= clock_utils::Duration::zero())
+      throw std::runtime_error("poll interval is below clock resolution");
+    std::lock_guard<std::mutex> lk(mu_);
+    if (interval_ == interval) return;
+    interval_ = interval;
+    cv_.notify_all();
   }
   void PolicyPoller::run() {
     // Cache updates happen here, never in select(). Failed/malformed replies
@@ -78,7 +95,11 @@ namespace lb {
     std::vector<std::unique_ptr<transport::Connection>> connections(servers_.size());
     uint64_t id = 0;
     while (!stopping_) {
-      const auto next = clock_utils::now() + std::chrono::milliseconds(500);
+      std::unique_lock<std::mutex> lk(mu_);
+      cv_.wait(lk, [this] { return stopping_ || interval_ > clock_utils::Duration::zero(); });
+      if (stopping_) break;
+      const auto cycle_start = clock_utils::now();
+      lk.unlock();
       for (size_t i = 0; i < servers_.size() && !stopping_; ++i) {
         auto& conn = connections[i];
         if (!conn) {
@@ -102,8 +123,12 @@ namespace lb {
         ++received_;
         callback_(static_cast<int>(i), &response);
       }
-      std::unique_lock<std::mutex> lk(mu_);
-      cv_.wait_until(lk, next, [this] { return stopping_.load(); });
+      lk.lock();
+      // Recompute the deadline after a rate change, without issuing an extra
+      // full round for every update of a smoothly varying load.
+      while (!stopping_ && interval_ > clock_utils::Duration::zero() &&
+             clock_utils::now() < cycle_start + interval_)
+        cv_.wait_until(lk, cycle_start + interval_);
     }
   }
 }

@@ -12,7 +12,8 @@
 
 namespace lb {
 
-  // Independent persistent RPCs, all servers every 500ms. Each server gets a
+  // Independent persistent RPCs, all servers every 500ms unless adjusted.
+  // Zero interval pauses polling. Each server gets a
   // 50ms total I/O deadline; route() only reads the policy's cached results.
   class PolicyPoller {
    public:
@@ -24,6 +25,7 @@ namespace lb {
     void start();
     void stop();
     ProbeStats stats() const;
+    void set_interval(double milliseconds);
 
    private:
     void run();
@@ -36,5 +38,6 @@ namespace lb {
     std::thread thread_;
     std::mutex mu_;
     std::condition_variable cv_;
+    clock_utils::Duration interval_ = std::chrono::milliseconds(500);
   };
 }

@@ -37,6 +37,7 @@
  *   linear_lambda (0.5): RIF weight in [0,1]; other values label calibrated runs.
  *   num_clients (1): positive total client count for C3's queue estimate.
  *   c3_beta (0.5): fresh-sample EWMA weight in (0, 1].
+ *   yarp_poll_ms (500): fixed interval; zero matches the offered Prequal budget.
  * Ranges are checked (std::runtime_error): rates finite in [0, 1000], *_ms
  * values at most one day, q_rif in [0, 1].
  * r_probe feeds both pool.r_probe (for b_reuse) and probe.r_probe; seed feeds
@@ -71,6 +72,7 @@ namespace lb {
     double linear_lambda = 0.5;
     int num_clients = 1;
     double c3_beta = 0.5;
+    double yarp_poll_ms = 500;
   };
 
   // Throws std::runtime_error (from config::Config) on malformed numbers.
@@ -91,6 +93,7 @@ namespace lb {
     // Keep old policies so late replies still reach their original owner.
     // Only the active policy runs its background probing threads.
     void set_policy(const std::string& name);
+    void on_rate(double qps);
 
     // Server index to send the next query to, -1 if none.
     int route();

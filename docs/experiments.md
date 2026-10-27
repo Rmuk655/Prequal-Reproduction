@@ -271,6 +271,36 @@ YARP in this sweep still used the literal 500 ms polling interval. The next
 comparison must match its estimated probe budget to Prequal's at our fleet
 size, while retaining the fixed-interval results as a labelled baseline.
 
+### Budget-matched YARP polling
+
+New experiment runs default to `--yarp-poll-ms 0`: estimate Prequal's probes
+per second for this client, then set the full-fleet polling interval to
+`servers / estimated_probes_per_second` seconds. The client already receives
+aggregate QPS divided by client count, so changing server count, client count,
+offered load or `r_probe` changes the interval automatically. Pool size and
+removal rate do not directly change the number of probes issued per query.
+
+The estimate includes query-driven probes and idle probes. For Poisson arrivals
+at rate `q`, with idle interval `I` seconds, the expected extra idle rate is
+`q / (exp(q*I)-1)`; at zero QPS it is `1/I`. Disabling idle probing removes this
+term. These are expected rates, not a promise of identical finite-run counts.
+The offered load, not observed completion throughput, controls the estimate.
+The generator refreshes the budget during ramp changes and policy switches;
+the selector still only reads cached server RIF and never performs network I/O.
+
+Use `--yarp-poll-ms 500` for the literal-paper fixed-interval baseline. Direct
+client invocations retain that fixed default for backward compatibility.
+WRR's separate telemetry interval remains 500 ms. Logs now include received
+and failed probe counts. Slow RPCs or a saturated client can prevent the poller
+from achieving its requested rate; compare actual counters rather than
+assuming the nominal budgets matched. Initial full-round polling, idle time,
+drain and random arrival counts also cause small finite-run differences.
+
+A ten-server/ten-client smoke comparison measured 14,450 YARP versus 14,308
+Prequal probes at 70%, and 18,490 versus 18,263 at 90%: differences of 1.0%
+and 1.2%. All sent probes received replies; Prequal recorded one additional
+failed attempt at 70%. These short runs verify traffic, not latency rankings.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials

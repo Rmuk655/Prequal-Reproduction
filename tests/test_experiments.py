@@ -17,6 +17,12 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_invalid_yarp_poll_interval_fails_before_process_launch(self):
+        for value in ["-1", "nan", "inf", "86400001"]:
+            args = runner.options(["--out", "unused", "--yarp-poll-ms", value])
+            with self.assertRaises(ValueError):
+                runner.run(args)
+
     def test_scaled_pool_validation_depends_on_actual_probe_and_removal_rates(self):
         for extra in (["--pool-size", "6", "--r-probe", "2"],
                       ["--pool-size", "8", "--r-probe", "3"]):

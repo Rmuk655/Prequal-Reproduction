@@ -49,6 +49,8 @@ namespace lb {
     virtual void on_response(int server, double rpc_us, double server_us, double service_us) {
       (void)server; (void)rpc_us; (void)server_us; (void)service_us;
     }
+    // Offered QPS for this client, not the policy-dependent completion rate.
+    virtual void on_rate(double qps) { (void)qps; }
     virtual std::string name() const = 0;
     virtual void start() {}
     virtual void stop() {}
@@ -69,6 +71,7 @@ namespace lb {
     double linear_lambda = 0.5;                         // RIF weight; .5 is the paper comparison
     int num_clients = 1;                                // C3's total client count
     double c3_beta = 0.5;                               // EWMA weight of each fresh sample
+    double yarp_poll_ms = 500;                          // zero matches Prequal's estimated budget
   };
 
   // Names: random, round_robin, wrr, least_loaded, ll_po2c, prequal,
