@@ -1,0 +1,3 @@
+add_library(antagonist_capacity STATIC src/workload_patterns.cpp)
+target_include_directories(antagonist_capacity PUBLIC include)
+target_link_libraries(antagonist_capacity PUBLIC Threads::Threads)

@@ -8,7 +8,7 @@ namespace wire {
 
   bool valid_type(uint8_t t) {
     return t >= static_cast<uint8_t>(MsgType::QUERY) &&
-           t <= static_cast<uint8_t>(MsgType::HEALTH_RESP);
+           t <= static_cast<uint8_t>(MsgType::TELEMETRY_RESP);
   }
 
   const char* to_string(MsgType t) {
@@ -19,6 +19,8 @@ namespace wire {
       case MsgType::PROBE_RESP: return "PROBE_RESP";
       case MsgType::HEALTH: return "HEALTH";
       case MsgType::HEALTH_RESP: return "HEALTH_RESP";
+      case MsgType::TELEMETRY: return "TELEMETRY";
+      case MsgType::TELEMETRY_RESP: return "TELEMETRY_RESP";
     }
     return "UNKNOWN";
   }
@@ -74,6 +76,8 @@ namespace wire {
   void append_payload(std::vector<uint8_t>& out, const QueryResp& m) {
     put_u8(out, static_cast<uint8_t>(m.status));
     put_u64(out, m.server_latency_us);
+    put_u32(out, m.rif_at_admission);
+    put_u64(out, m.service_time_us);
   }
 
   void append_payload(std::vector<uint8_t>& out, const ProbeResp& m) {
@@ -83,6 +87,14 @@ namespace wire {
 
   void append_payload(std::vector<uint8_t>& out, const HealthResp& m) {
     put_u8(out, m.healthy ? 1 : 0);
+  }
+
+  void append_payload(std::vector<uint8_t>& out, const TelemetryResp& m) {
+    put_u64(out, m.completed);
+    put_u64(out, m.cpu_us);
+    put_u64(out, m.elapsed_us);
+    put_u32(out, m.rif);
+    put_u32(out, m.allocation_ppm);
   }
 
   namespace {
@@ -99,6 +111,7 @@ namespace wire {
   std::vector<uint8_t> encode_payload(const QueryResp& m) { return encode_with_reserve(m, kQueryRespSize); }
   std::vector<uint8_t> encode_payload(const ProbeResp& m) { return encode_with_reserve(m, kProbeRespSize); }
   std::vector<uint8_t> encode_payload(const HealthResp& m) { return encode_with_reserve(m, kHealthRespSize); }
+  std::vector<uint8_t> encode_payload(const TelemetryResp& m) { return encode_with_reserve(m, kTelemetryRespSize); }
 
   // ---- payload decode ----
 
@@ -113,6 +126,8 @@ namespace wire {
     if (in[0] > static_cast<uint8_t>(Status::OVERLOADED)) return false;
     out.status = static_cast<Status>(in[0]);
     out.server_latency_us = get_u64(in.data() + 1);
+    out.rif_at_admission = get_u32(in.data() + 9);
+    out.service_time_us = get_u64(in.data() + 13);
     return true;
   }
 
@@ -127,6 +142,16 @@ namespace wire {
     if (in.size() != kHealthRespSize) return false;
     if (in[0] > 1) return false;
     out.healthy = in[0] == 1;
+    return true;
+  }
+
+  bool decode_payload(const std::vector<uint8_t>& in, TelemetryResp& out) {
+    if (in.size() != kTelemetryRespSize) return false;
+    out.completed = get_u64(in.data());
+    out.cpu_us = get_u64(in.data() + 8);
+    out.elapsed_us = get_u64(in.data() + 16);
+    out.rif = get_u32(in.data() + 24);
+    out.allocation_ppm = get_u32(in.data() + 28);
     return true;
   }
 
@@ -180,9 +205,10 @@ namespace wire {
     return make_frame(MsgType::QUERY, request_id, encode_payload(Query{cost}));
   }
 
-  Frame make_query_resp(uint64_t request_id, Status status, uint64_t server_latency_us) {
+  Frame make_query_resp(uint64_t request_id, Status status, uint64_t server_latency_us,
+                        uint32_t rif, uint64_t service) {
     return make_frame(MsgType::QUERY_RESP, request_id,
-                      encode_payload(QueryResp{status, server_latency_us}));
+                      encode_payload(QueryResp{status, server_latency_us, rif, service}));
   }
 
   Frame make_probe(uint64_t request_id) { return make_frame(MsgType::PROBE, request_id); }
@@ -195,6 +221,12 @@ namespace wire {
 
   Frame make_health_resp(uint64_t request_id, bool healthy) {
     return make_frame(MsgType::HEALTH_RESP, request_id, encode_payload(HealthResp{healthy}));
+  }
+
+  Frame make_telemetry(uint64_t request_id) { return make_frame(MsgType::TELEMETRY, request_id); }
+
+  Frame make_telemetry_resp(uint64_t request_id, const TelemetryResp& m) {
+    return make_frame(MsgType::TELEMETRY_RESP, request_id, encode_payload(m));
   }
 
   // ---- blocking I/O ----

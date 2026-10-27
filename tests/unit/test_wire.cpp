@@ -61,8 +61,8 @@ TEST(big_endian_primitives) {
 
 TEST(valid_type_and_names) {
   CHECK(!wire::valid_type(0));
-  for (uint8_t t = 1; t <= 6; ++t) CHECK(wire::valid_type(t));
-  CHECK(!wire::valid_type(7));
+  for (uint8_t t = 1; t <= 8; ++t) CHECK(wire::valid_type(t));
+  CHECK(!wire::valid_type(9));
   CHECK(!wire::valid_type(255));
   CHECK(wire::to_string(wire::MsgType::PROBE) != nullptr);
   CHECK(std::strlen(wire::to_string(wire::MsgType::QUERY_RESP)) > 0);
@@ -96,7 +96,7 @@ TEST(header_rejects_bad_type_and_oversize) {
 
   raw[0] = 0;
   CHECK(!wire::decode_header(raw.data(), raw.size(), d));
-  raw[0] = 7;
+  raw[0] = 9;
   CHECK(!wire::decode_header(raw.data(), raw.size(), d));
 
   h.payload_len = wire::kMaxPayload;

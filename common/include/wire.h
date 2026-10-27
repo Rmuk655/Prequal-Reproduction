@@ -49,6 +49,8 @@ namespace wire {
     PROBE_RESP = 4,   // backend -> client, payload: ProbeResp
     HEALTH = 5,       // client -> backend, empty payload
     HEALTH_RESP = 6,  // backend -> client, payload: HealthResp
+    TELEMETRY = 7,
+    TELEMETRY_RESP = 8,
   };
 
   enum class Status : uint8_t {
@@ -63,9 +65,10 @@ namespace wire {
 
   // Exact payload sizes; decoders reject anything else.
   constexpr size_t kQuerySize = 8;
-  constexpr size_t kQueryRespSize = 9;
+  constexpr size_t kQueryRespSize = 21;
   constexpr size_t kProbeRespSize = 12;
   constexpr size_t kHealthRespSize = 1;
+  constexpr size_t kTelemetryRespSize = 32;
 
   struct FrameHeader {
     MsgType type = MsgType::QUERY;
@@ -82,12 +85,14 @@ namespace wire {
   // ---- payloads ----
 
   struct Query {
-    uint64_t cost = 0;               // abstract work units the backend's hash loop runs
+    uint64_t cost = 0;               // CPU microseconds of dependency-hash work
   };
 
   struct QueryResp {
     Status status = Status::OK;
     uint64_t server_latency_us = 0;  // time the backend spent on the query
+    uint32_t rif_at_admission = 0;
+    uint64_t service_time_us = 0;
   };
 
   struct ProbeResp {
@@ -99,7 +104,15 @@ namespace wire {
     bool healthy = true;
   };
 
-  // True for the six known message types.
+  struct TelemetryResp {
+    uint64_t completed = 0;
+    uint64_t cpu_us = 0;
+    uint64_t elapsed_us = 0;
+    uint32_t rif = 0;
+    uint32_t allocation_ppm = 0;
+  };
+
+  // True for the eight known message types.
   bool valid_type(uint8_t t);
   const char* to_string(MsgType t);
 
@@ -125,11 +138,13 @@ namespace wire {
   std::vector<uint8_t> encode_payload(const QueryResp& m);
   std::vector<uint8_t> encode_payload(const ProbeResp& m);
   std::vector<uint8_t> encode_payload(const HealthResp& m);
+  std::vector<uint8_t> encode_payload(const TelemetryResp& m);
 
   void append_payload(std::vector<uint8_t>& out, const Query& m);
   void append_payload(std::vector<uint8_t>& out, const QueryResp& m);
   void append_payload(std::vector<uint8_t>& out, const ProbeResp& m);
   void append_payload(std::vector<uint8_t>& out, const HealthResp& m);
+  void append_payload(std::vector<uint8_t>& out, const TelemetryResp& m);
 
   // ---- payload decode: false if the size is wrong or a field is out of range ----
 
@@ -137,6 +152,7 @@ namespace wire {
   bool decode_payload(const std::vector<uint8_t>& in, QueryResp& out);   // status must be 0..2
   bool decode_payload(const std::vector<uint8_t>& in, ProbeResp& out);
   bool decode_payload(const std::vector<uint8_t>& in, HealthResp& out);  // byte must be 0 or 1
+  bool decode_payload(const std::vector<uint8_t>& in, TelemetryResp& out);
 
   // ---- whole frames ----
 
@@ -154,11 +170,14 @@ namespace wire {
 
   // Frame builders, so call sites don't hand-assemble payloads.
   Frame make_query(uint64_t request_id, uint64_t cost);
-  Frame make_query_resp(uint64_t request_id, Status status, uint64_t server_latency_us);
+  Frame make_query_resp(uint64_t request_id, Status status, uint64_t server_latency_us,
+                        uint32_t rif = 0, uint64_t service = 0);
   Frame make_probe(uint64_t request_id);
   Frame make_probe_resp(uint64_t request_id, uint32_t rif, uint64_t latency_us);
   Frame make_health(uint64_t request_id);
   Frame make_health_resp(uint64_t request_id, bool healthy);
+  Frame make_telemetry(uint64_t request_id);
+  Frame make_telemetry_resp(uint64_t request_id, const TelemetryResp& m);
 
   // ---- blocking I/O helpers ----
 
