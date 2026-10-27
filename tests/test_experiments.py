@@ -17,6 +17,22 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_scaled_pool_validation_depends_on_actual_probe_and_removal_rates(self):
+        for extra in (["--pool-size", "6", "--r-probe", "2"],
+                      ["--pool-size", "8", "--r-probe", "3"]):
+            with self.assertRaisesRegex(ValueError, "positive reuse denominator"):
+                runner.run(runner.options(["--out", "unused", *extra]))
+        args = runner.options(["--out", "unused", "--pool-size", "8",
+                               "--r-probe", "3", "--r-remove", ".25"])
+        with patch.object(runner, "placement", side_effect=RuntimeError("validation passed")):
+            with self.assertRaisesRegex(RuntimeError, "validation passed"):
+                runner.run(args)
+
+    def test_partial_sweep_requires_explicit_summary_only_mode(self):
+        args = runner.options(["--out", "unused", "--figure", "7", "--policies", "prequal"])
+        with self.assertRaisesRegex(ValueError, "--no-plot"):
+            runner.run(args)
+
     def test_explicit_repeat_seed_is_shared_by_servers_and_clients(self):
         args = runner.options(["--out", "unused", "--repeat-seeds", "201", "203"])
         with tempfile.TemporaryDirectory() as directory:

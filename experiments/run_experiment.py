@@ -8,6 +8,7 @@ import math
 import os
 from pathlib import Path
 import random
+import resource
 import socket
 import statistics
 import struct
@@ -90,9 +91,10 @@ class Processes:
         for child in self.children:
             if child.poll() is None:
                 child.terminate()
+        deadline = time.monotonic() + 10
         for child in self.children:
             try:
-                child.wait(timeout=10)
+                child.wait(timeout=max(0, deadline - time.monotonic()))
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait(timeout=5)
@@ -161,7 +163,8 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--wrr-weight-mode", "cpu",
             "--pool-size", args.pool_size,
             "--q-rif", args.q_rif if args.q_rif is not None else (.75 if args.figure == "7" else .84),
-            "--r-probe", 3, "--r-remove", 1, "--delta", 1,
+            "--r-probe", args.r_probe, "--r-remove", args.r_remove, "--delta", 1,
+            "--probe-max-age-ms", args.probe_max_age_ms,
             "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
             "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
             "--linear-lambda", args.linear_lambda,
@@ -245,21 +248,28 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
     seed = args.repeat_seeds[repeat] if args.repeat_seeds else args.seed + repeat * 104729
     with Processes() as processes:
         endpoints, starts, server_commands = start_servers(args, directory, topology, processes, seed=seed)
+        cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
+        wall_before = time.monotonic()
         start, client_commands = execute_clients(
             args, directory, topology, processes, endpoints, phases, alpha_us, seed
         )
+        client_wall = time.monotonic() - wall_before
+        cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
+        client_cpu = cpu_after.ru_utime + cpu_after.ru_stime - cpu_before.ru_utime - cpu_before.ru_stime
     return {
         "path": str(directory), "start_us": start, "server_starts_us": starts,
         "repeat": repeat, "seed": seed, "warmup_s": args.warmup_seconds, "phases": phases,
+        "client_cpu_seconds": client_cpu, "client_wall_seconds": client_wall,
         "commands": server_commands + client_commands,
     }
 
 
-def run(args):
+def run(args, calibration=None):
     numbers = (
         args.allocation, args.burst, args.cost_mean, args.cost_sd, args.phase_seconds,
         args.warmup_seconds, args.calibration_seconds, args.antagonist_on_ms, args.antagonist_off_ms,
         args.antagonist_multiplier, args.linear_lambda, args.calibration_load,
+        args.r_probe, args.r_remove,
     )
     if not all(math.isfinite(value) for value in numbers):
         raise ValueError("experiment numbers must be finite")
@@ -286,12 +296,28 @@ def run(args):
         or any(not isinstance(seed, int) or seed < 0 for seed in args.repeat_seeds)
     ):
         raise ValueError("repeat-seeds needs one nonnegative integer per Figure 7 repeat")
+    if not 0 < args.r_probe <= args.servers or args.r_remove < 0:
+        raise ValueError("probe rate must be in (0,servers] and removal rate nonnegative")
+    if not 1 <= args.probe_max_age_ms <= 86_400_000:
+        raise ValueError("probe-max-age-ms must be in 1..86400000")
+    if not args.loads or any(not math.isfinite(x) or x <= 0 for x in args.loads):
+        raise ValueError("loads must be finite and positive")
+    if len(set(args.loads)) != len(args.loads) or not args.policies or (
+        len(set(args.policies)) != len(args.policies) or set(args.policies) - set(POLICIES)
+    ):
+        raise ValueError("loads/policies must be unique and policies must be known")
+    if args.figure == "7" and not args.no_plot and (
+        set(args.policies) != set(POLICIES) or set(args.loads) != {.7, .9}
+    ):
+        raise ValueError("partial Figure 7 sweeps require --no-plot")
     if args.port < 1024 or args.port + args.servers > 65536:
         raise ValueError("invalid unprivileged backend port range")
     if args.figure != "7" and args.repeats != 1:
         raise ValueError("repeats are supported for independent Figure 7 trials; repeat a full ramp separately")
-    if not 2 <= args.pool_size < args.servers * 2 / 3:
-        raise ValueError("scaled pool must be >=2 and <2/3 of fleet for a positive reuse denominator")
+    if not 2 <= args.pool_size < args.servers or (
+        (1 - args.pool_size / args.servers) * args.r_probe - args.r_remove <= 0
+    ):
+        raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
     topology = placement(args.servers)
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -314,7 +340,8 @@ def run(args):
     }
     write_manifest(manifest_path, manifest)
     try:
-        calibration = calibrate(args, output, topology)
+        if calibration is None:
+            calibration = calibrate(args, output, topology)
         manifest["calibration"] = calibration
         manifest["status"] = "running"
         write_manifest(manifest_path, manifest)
@@ -337,7 +364,7 @@ def run(args):
             write_manifest(manifest_path, manifest)
         else:
             jobs = [(repeat, load, policy) for repeat in range(args.repeats)
-                    for load in (.7, .9) for policy in POLICIES]
+                    for load in args.loads for policy in args.policies]
             random.Random(args.seed).shuffle(jobs)
             for repeat, load, policy in jobs:
                 print(f"Figure 7: repeat={repeat} load={load:.0%} policy={policy}", flush=True)
@@ -347,14 +374,14 @@ def run(args):
                 }]
                 manifest["trials"].append(trial(
                     args, output, topology, phases, calibration["alpha_us"], repeat,
-                    f"{policy}-{round(load * 100)}-r{repeat}",
+                    f"{policy}-{load * 100:g}-r{repeat}",
                 ))
                 write_manifest(manifest_path, manifest)
         if args.figure != "smoke":
             spec = importlib.util.spec_from_file_location("analysis", ROOT / "metrics/analysis.py")
             analysis = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(analysis)
-            summary = analysis.analyze(manifest_path)
+            summary = analysis.analyze(manifest_path, plots=not args.no_plot)
             if args.figure == "6":
                 comparisons = []
                 for load in RAMP_LOADS:
@@ -375,6 +402,7 @@ def run(args):
         write_manifest(manifest_path, manifest)
         raise
     print(f"Saved {manifest_path}", flush=True)
+    return manifest
 
 
 def options(argv=None):
@@ -398,11 +426,17 @@ def options(argv=None):
     parser.add_argument("--calibration-seconds", type=float, default=20)
     parser.add_argument("--calibration-load", type=float, default=.1)
     parser.add_argument("--pool-size", type=int, default=4)
+    parser.add_argument("--r-probe", type=float, default=3)
+    parser.add_argument("--r-remove", type=float, default=1)
+    parser.add_argument("--probe-max-age-ms", type=int, default=1000)
     parser.add_argument("--q-rif", type=float, default=None)
     parser.add_argument("--linear-lambda", type=float, default=.5)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--repeat-seeds", type=int, nargs="+")
     parser.add_argument("--label", default="", help="additional Figure 7 chart label")
+    parser.add_argument("--loads", type=float, nargs="+", default=[.7, .9])
+    parser.add_argument("--policies", choices=POLICIES, nargs="+", default=POLICIES)
+    parser.add_argument("--no-plot", action="store_true", help="write summaries only for partial sweeps")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--port", type=int, default=19000)
     parser.add_argument("--out", required=True)

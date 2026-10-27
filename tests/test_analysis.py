@@ -14,6 +14,14 @@ spec.loader.exec_module(analysis)
 
 
 class AnalysisTests(unittest.TestCase):
+    def test_server_queue_metric_excludes_failed_requests(self):
+        result = analysis.aggregate([
+            {"status": "0", "latency_us": "100", "server_latency_us": "80", "service_time_us": "30"},
+            {"status": "2", "latency_us": "5000000", "server_latency_us": "0", "service_time_us": "0"},
+        ], 1)
+        self.assertEqual(result["successful_mean_queue_us"], 50)
+        self.assertEqual(result["timeouts"], 1)
+
     def test_horizontal_chart_preserves_finite_values_beyond_display_limit(self):
         import matplotlib.pyplot as plt
         rows = []

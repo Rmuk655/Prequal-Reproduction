@@ -41,6 +41,12 @@ def aggregate(records, duration_s, deadline_us=5_000_000):
         result["dispatch_delay_p99_us"] = percentile(
             [max(0, int(r["dispatch_us"]) - int(r["scheduled_us"])) for r in records], .99
         )
+    if "server_latency_us" in records[0] and "service_time_us" in records[0]:
+        queue = [
+            max(0, float(r["server_latency_us"]) - float(r["service_time_us"]))
+            for r in records if int(r["status"]) == 0
+        ]
+        result["successful_mean_queue_us"] = sum(queue) / len(queue) if queue else None
     for name, q in QUANTILES.items():
         result[name + "_us"] = percentile(values, q)
         # A clipped but successful finite observation is not a timeout.
@@ -247,7 +253,7 @@ def plot_figure7(summary, output, label=""):
     plt.close(fig)
 
 
-def analyze(manifest_path):
+def analyze(manifest_path, plots=True):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
@@ -259,6 +265,8 @@ def analyze(manifest_path):
         writer = csv.DictWriter(stream, fieldnames=list(summary[0]))
         writer.writeheader()
         writer.writerows(summary)
+    if not plots:
+        return summary
     if manifest["figure"] == "6":
         plot_figure6(manifest, output)
     else:
