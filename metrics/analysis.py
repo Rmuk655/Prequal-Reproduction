@@ -149,7 +149,7 @@ def plot_figure6(manifest, output):
     plt.close(fig)
 
 
-def plot_figure7(summary, output):
+def plot_figure7(summary, output, label=""):
     import matplotlib.pyplot as plt
     from matplotlib.patches import Patch
 
@@ -174,7 +174,8 @@ def plot_figure7(summary, output):
         ax.tick_params(axis="x", rotation=55)
     axes[0].set_ylabel("Latency (s)")
     axes[1].legend(handles=[Patch(color="#315e86", label="p90"), Patch(color="#b4cfe5", label="p99")])
-    fig.suptitle("Figure 7 - scaled real-process reproduction (mean per-repeat quantiles)")
+    title = "Figure 7 - scaled real-process reproduction (mean per-repeat quantiles)"
+    fig.suptitle(f"{title}\n{label}" if label else title)
     fig.savefig(output / "figure7.png", dpi=180)
     fig.savefig(output / "figure7.svg")
     plt.close(fig)
@@ -195,7 +196,7 @@ def analyze(manifest_path):
     if manifest["figure"] == "6":
         plot_figure6(manifest, output)
     else:
-        plot_figure7(summary, output)
+        plot_figure7(summary, output, manifest["settings"].get("label", ""))
     return summary
 
 

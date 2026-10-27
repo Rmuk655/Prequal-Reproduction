@@ -119,6 +119,8 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             "--antagonist", str(antagonist).lower(),
             "--antagonist-on-ms", int(args.antagonist_on_ms),
             "--antagonist-off-ms", int(args.antagonist_off_ms),
+            "--antagonist-multiplier", args.antagonist_multiplier,
+            "--history-ms", args.history_ms,
             "--seed", (args.seed if seed is None else seed) + 1009 * i,
             "--metrics", directory / f"server-{i}.csv",
         ]
@@ -157,10 +159,12 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--seed", seed + 7919 * i, "--timeout-ms", 5000,
             "--max-outstanding", 0, "--unhealthy-after", 1_000_000_000,
             "--wrr-weight-mode", "cpu",
-            "--pool-size", args.pool_size, "--q-rif", .75 if args.figure == "7" else .84,
+            "--pool-size", args.pool_size,
+            "--q-rif", args.q_rif if args.q_rif is not None else (.75 if args.figure == "7" else .84),
             "--r-probe", 3, "--r-remove", 1, "--delta", 1,
             "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
             "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
+            "--linear-lambda", args.linear_lambda,
             "--out", directory / f"client-{i}.csv",
         ]
         child, actual = processes.launch(command, topology["client_cpus"], directory / f"client-{i}.log")
@@ -192,7 +196,7 @@ def calibrate(args, output, topology):
         mean_cost = args.cost_mean
     nominal_qps = args.servers * args.allocation * 1e6 / mean_cost
     phases = [{"start_s": 0, "end_s": args.calibration_seconds, "policy": "round_robin",
-               "load": .1, "qps": nominal_qps * .1}]
+               "load": args.calibration_load, "qps": nominal_qps * args.calibration_load}]
     with Processes() as processes:
         endpoints, starts, server_commands = start_servers(args, directory, topology, processes, antagonist=False)
         start, client_commands = execute_clients(
@@ -238,7 +242,7 @@ def calibrate(args, output, topology):
 def trial(args, output, topology, phases, alpha_us, repeat, name):
     directory = output / name
     directory.mkdir()
-    seed = args.seed + repeat * 104729
+    seed = args.repeat_seeds[repeat] if args.repeat_seeds else args.seed + repeat * 104729
     with Processes() as processes:
         endpoints, starts, server_commands = start_servers(args, directory, topology, processes, seed=seed)
         start, client_commands = execute_clients(
@@ -246,7 +250,7 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
         )
     return {
         "path": str(directory), "start_us": start, "server_starts_us": starts,
-        "repeat": repeat, "warmup_s": args.warmup_seconds, "phases": phases,
+        "repeat": repeat, "seed": seed, "warmup_s": args.warmup_seconds, "phases": phases,
         "commands": server_commands + client_commands,
     }
 
@@ -255,6 +259,7 @@ def run(args):
     numbers = (
         args.allocation, args.burst, args.cost_mean, args.cost_sd, args.phase_seconds,
         args.warmup_seconds, args.calibration_seconds, args.antagonist_on_ms, args.antagonist_off_ms,
+        args.antagonist_multiplier, args.linear_lambda, args.calibration_load,
     )
     if not all(math.isfinite(value) for value in numbers):
         raise ValueError("experiment numbers must be finite")
@@ -268,6 +273,19 @@ def run(args):
         raise ValueError("invalid cost, duration, repeats or workers")
     if min(args.antagonist_on_ms, args.antagonist_off_ms) <= 0:
         raise ValueError("antagonist episode means must be positive")
+    if args.antagonist_multiplier != 0 and args.antagonist_multiplier < 1:
+        raise ValueError("antagonist multiplier must be 0 (floor) or >=1")
+    if not 0 <= args.linear_lambda <= 1 or (
+        args.q_rif is not None and not 0 <= args.q_rif <= 1
+    ):
+        raise ValueError("Linear lambda and Q_RIF must be in [0,1]")
+    if not 0 < args.calibration_load <= 1 or not 1 <= args.history_ms <= 86_400_000:
+        raise ValueError("calibration load must be in (0,1] and history-ms in 1..86400000")
+    if args.repeat_seeds is not None and (
+        args.figure != "7" or len(args.repeat_seeds) != args.repeats
+        or any(not isinstance(seed, int) or seed < 0 for seed in args.repeat_seeds)
+    ):
+        raise ValueError("repeat-seeds needs one nonnegative integer per Figure 7 repeat")
     if args.port < 1024 or args.port + args.servers > 65536:
         raise ValueError("invalid unprivileged backend port range")
     if args.figure != "7" and args.repeats != 1:
@@ -278,6 +296,7 @@ def run(args):
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
+    constrained = args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
     manifest = {
         "figure": args.figure,
         "source_commit": subprocess.check_output(
@@ -290,7 +309,7 @@ def run(args):
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
         "comparison": "scaled single-host experiment, not the paper's 100 independent machines",
         "stationary_capacity_in_allocations": (
-            args.allocation * args.antagonist_on_ms + args.burst * args.antagonist_off_ms
+            constrained * args.antagonist_on_ms + args.burst * args.antagonist_off_ms
         ) / (args.allocation * (args.antagonist_on_ms + args.antagonist_off_ms)),
     }
     write_manifest(manifest_path, manifest)
@@ -371,11 +390,19 @@ def options(argv=None):
     parser.add_argument("--cost-sd", type=float, default=2562.5)
     parser.add_argument("--antagonist-on-ms", type=int, default=26_400)
     parser.add_argument("--antagonist-off-ms", type=int, default=5600)
+    parser.add_argument("--antagonist-multiplier", type=float, default=0,
+                        help="0 protects allocation; >=1 uses burst/multiplier during ON episodes")
+    parser.add_argument("--history-ms", type=int, default=100)
     parser.add_argument("--phase-seconds", type=float, default=30)
     parser.add_argument("--warmup-seconds", type=float, default=5)
     parser.add_argument("--calibration-seconds", type=float, default=20)
+    parser.add_argument("--calibration-load", type=float, default=.1)
     parser.add_argument("--pool-size", type=int, default=4)
+    parser.add_argument("--q-rif", type=float, default=None)
+    parser.add_argument("--linear-lambda", type=float, default=.5)
     parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--repeat-seeds", type=int, nargs="+")
+    parser.add_argument("--label", default="", help="additional Figure 7 chart label")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--port", type=int, default=19000)
     parser.add_argument("--out", required=True)

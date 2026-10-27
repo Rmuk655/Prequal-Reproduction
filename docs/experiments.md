@@ -20,6 +20,8 @@ python experiments/run_experiment.py --config experiments/configs/load_ramp.yaml
   --out results/figure6
 python experiments/run_experiment.py --config experiments/configs/selection_rules.yaml \
   --out results/figure7
+python experiments/run_experiment.py --config experiments/configs/selection_rules_calibrated.yaml \
+  --out results/figure7-reference-tuned
 ```
 
 Output directories must not already exist. Every experiment retains its exact
@@ -45,7 +47,7 @@ Calibration validates actual CPU work and measures Linear's alpha from the
 median server elapsed time of successful requests admitted at RIF 1. This one
 alpha is frozen for all Figure 7 policies.
 
-The starting profiles reuse LoadBalancerLab's `reproduce/constants.py`:
+The starting profiles use:
 ten workers, a 4:1 burst/allocation ratio, and independently exponential
 antagonist intervals (reference Figure 6: 26.4 s ON / 5.6 s OFF; Figure 7:
 2 s ON / 8 s OFF). Its 10.25 ms virtual work mean is scaled to 2562.5 actual CPU
@@ -137,7 +139,7 @@ and shared host differ from the paper. Do not infer the paper's claimed
 3-8% Prequal advantage from these single-repeat results.
 
 The raw timing distinction also matters for C3: its inverse-service estimate
-uses server service elapsed time, excluding queueing, as in LoadBalancerLab.
+uses server service elapsed time, excluding queueing.
 Its response EWMA uses client RPC time. Prequal's probe latency remains server
 application elapsed time including queueing; the three values are not swapped.
 
@@ -157,6 +159,30 @@ testbed. Numerical agreement and a particular policy ranking are not assumed.
 Change durations for statistical confidence; do not choose seeds, discard
 failed samples, or alter one policy's conditions to manufacture the desired
 ranking. Keep raw unsuccessful experiments alongside later investigations.
+
+### Calibrated Figure 7 profile
+
+The separate `selection_rules_calibrated.yaml` applies calibrated parameters
+without changing Figure 6 or the original Figure 7 profile. This is a separate
+candidate configuration, not evidence that the current real-process
+implementation already reproduces the paper's qualitative ordering.
+
+The recovered settings are Q_RIF=0.50, Linear lambda=0.10, a measured RIF=1 alpha,
+and disjoint evaluation seeds 201-203. The older multiplicative antagonist
+uses an 8x slowdown, 2 s mean ON / 8 s mean OFF. In this scaled backend that
+means 0.125 core while ON, below the nominal 0.25-core allocation; average
+available capacity is 3.3 times allocation. CPU counters still measure only
+actual computation. The default multiplier of zero retains the protected
+allocation floor used by the accepted Figure 6 profile.
+
+The new run retains ten servers and ten clients, rather than the paper's
+100-by-100 fleet. Its six-entry pool fits our reuse formula.
+Server latency history is 300 ms;
+each trial has 5 s warmup followed by 30 s measurement. The alpha calibration
+uses 5% load, then freezes alpha across all policies and repeats.
+Linear lambda=0.10 is the older optimized variant, not the paper's 0.50
+baseline or the archive's separate alpha-normalized 0.6958 diagnostic.
+Charts identify the calibrated parameters explicitly.
 
 Plots can be regenerated without rerunning processes:
 

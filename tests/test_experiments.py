@@ -1,4 +1,5 @@
 import importlib.util
+import json
 from pathlib import Path
 import socket
 import struct
@@ -16,6 +17,35 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_explicit_repeat_seed_is_shared_by_servers_and_clients(self):
+        args = runner.options(["--out", "unused", "--repeat-seeds", "201", "203"])
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(runner, "start_servers", return_value=("endpoints", [], [])) as servers, \
+                 patch.object(runner, "execute_clients", return_value=(123, [])) as clients:
+                result = runner.trial(args, Path(directory), {}, [], 17, 1, "trial")
+        self.assertEqual(servers.call_args.kwargs["seed"], 203)
+        self.assertEqual(clients.call_args.args[-1], 203)
+        self.assertEqual(result["seed"], 203)
+
+    def test_invalid_repeat_seed_count_fails_before_launch(self):
+        args = runner.options(["--out", "unused", "--figure", "7",
+                               "--repeats", "3", "--repeat-seeds", "201", "202"])
+        with self.assertRaisesRegex(ValueError, "one nonnegative integer"):
+            runner.run(args)
+
+    def test_manifest_capacity_uses_below_allocation_antagonist_rate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = runner.options(["--out", str(Path(directory) / "run"),
+                                   "--antagonist-multiplier", "8",
+                                   "--antagonist-on-ms", "2000", "--antagonist-off-ms", "8000"])
+            calibration = {"nominal_qps": 100, "alpha_us": 17, "rif1_samples": 20}
+            with patch.object(runner, "placement", return_value={}), \
+                 patch.object(runner, "calibrate", return_value=calibration), \
+                 patch.object(runner, "trial", return_value={}):
+                runner.run(args)
+            manifest = json.loads((Path(args.out) / "manifest.json").read_text())
+        self.assertAlmostEqual(manifest["stationary_capacity_in_allocations"], 3.3)
+
     def test_ten_servers_do_not_take_client_smt_sibling(self):
         cores = [[2 * i, 2 * i + 1] for i in range(11)]
         with patch.object(runner, "physical_cores", return_value=cores):
