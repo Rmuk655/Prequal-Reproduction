@@ -34,6 +34,7 @@
  *                         latency keeps the previous client-side proxy.
  *   linear_alpha_us (1000): positive RIF=1 service cost in microseconds;
  *                         the experiment runner must calibrate this value.
+ *   linear_lambda (0.5): RIF weight in [0,1]; other values label calibrated runs.
  *   num_clients (1): positive total client count for C3's queue estimate.
  *   c3_beta (0.5): fresh-sample EWMA weight in (0, 1].
  * Ranges are checked (std::runtime_error): rates finite in [0, 1000], *_ms
@@ -67,6 +68,7 @@ namespace lb {
     bool wrr_dynamic = true;
     std::string wrr_weight_mode = "cpu"; // cpu (paper) or latency (legacy client-side proxy)
     double linear_alpha_us = 1000.0;
+    double linear_lambda = 0.5;
     int num_clients = 1;
     double c3_beta = 0.5;
   };

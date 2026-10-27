@@ -66,6 +66,7 @@ namespace lb {
     bool wrr_dynamic = true;
     std::string wrr_weight_mode = "cpu";                 // cpu telemetry or legacy latency proxy
     double linear_alpha_us = 1000.0;                    // runner should calibrate at real RIF=1
+    double linear_lambda = 0.5;                         // RIF weight; .5 is the paper comparison
     int num_clients = 1;                                // C3's total client count
     double c3_beta = 0.5;                               // EWMA weight of each fresh sample
   };

@@ -167,7 +167,8 @@ namespace lb {
   };
 
   // Shared pool policy: Prequal uses HCL, linear minimizes
-  // .5*(latency_us + alpha_us*RIF), and C3 minimizes (R-service)+qhat^3*service,
+  // (1-lambda)*latency_us + lambda*alpha_us*RIF (default lambda=.5).
+  // C3 minimizes (R-service)+qhat^3*service,
   // where qhat=1+client_RIF*num_clients+fresh_probe_queue_EWMA.
   // select() only recommends a healthy pooled server,
   // or random fallback. on_send() accounts reuse/RIF, schedules query-driven
@@ -210,6 +211,7 @@ namespace lb {
     };
     std::string mode_;
     double alpha_us_;
+    double lambda_;
     int num_clients_;
     double beta_;
     std::mutex estimates_mu_;

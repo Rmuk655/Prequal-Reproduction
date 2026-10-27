@@ -123,3 +123,15 @@ TEST(real_work_cpu_budget_and_capacity_pacing) {
   CHECK(wall_us >= 15000);
   CHECK(hash != 42);
 }
+
+TEST(archived_antagonist_can_reduce_capacity_below_allocation) {
+  antagonist::Capacity capacity(.25, 1, 10, true, 100, 7, 100, 100, 8);
+  const auto start = antagonist::Capacity::Clock::now();
+  bool constrained = false;
+  for (int i = 0; i < 100; ++i) {
+    const double rate = capacity.available(start + std::chrono::milliseconds(i * 100));
+    CHECK(rate == .125 || rate == 1);
+    constrained |= rate == .125;
+  }
+  CHECK(constrained);
+}

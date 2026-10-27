@@ -25,8 +25,10 @@ namespace lb {
         manager_(std::make_unique<ProbeManager>(*deps.servers, deps.transport, pool_, deps.probe)),
         rng_(derive_seed(deps.seed, seed_stream::kPrequalFallback)),
         mode_(std::move(mode)), alpha_us_(deps.linear_alpha_us),
+        lambda_(deps.linear_lambda),
         num_clients_(deps.num_clients), beta_(deps.c3_beta), estimates_(deps.servers->size()) {
     if (!std::isfinite(alpha_us_) || alpha_us_ <= 0 ||
+        !std::isfinite(lambda_) || lambda_ < 0 || lambda_ > 1 ||
         num_clients_ <= 0 || !std::isfinite(beta_) || beta_ <= 0 || beta_ > 1)
       throw std::invalid_argument("invalid linear/C3 parameters");
     if (mode_ != "prequal") {
@@ -45,7 +47,8 @@ namespace lb {
   }
 
   double PrequalPolicy::score(const Probe& probe) {
-    if (mode_ == "linear") return 0.5 * (probe.latency_us + alpha_us_ * probe.rif);
+    if (mode_ == "linear")
+      return (1 - lambda_) * probe.latency_us + lambda_ * alpha_us_ * probe.rif;
     std::lock_guard<std::mutex> lk(estimates_mu_);
     const auto& e = estimates_.at(probe.server);
     double service = e.has_response ? e.service : std::max(1.0, probe.latency_us);

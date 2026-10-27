@@ -446,6 +446,19 @@ TEST(linear_uses_full_pool_weights_and_commits_only_actual_sends) {
   CHECK_EQ(linear.select(), 0); // now 155us > 150us
 }
 
+TEST(linear_calibrated_weight_changes_the_latency_rif_tradeoff) {
+  Fixture fx(2);
+  fx.deps.linear_alpha_us = 100;
+  for (double weight : {0.0, 0.1, 1.0}) {
+    fx.deps.linear_lambda = weight;
+    lb::PrequalPolicy policy(fx.deps, "linear");
+    const auto now = clock_utils::now();
+    policy.pool().add({0, 0, 300, now});
+    policy.pool().add({1, 2, 10, now});
+    CHECK_EQ(policy.select(), weight == 1 ? 0 : 1);
+  }
+}
+
 TEST(c3_cubic_fresh_queue_feedback_and_client_isolation) {
   Fixture fx(2), other(2);
   fx.deps.pool.r_remove = 0;

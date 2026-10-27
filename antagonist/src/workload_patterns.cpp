@@ -2,8 +2,10 @@
 
 namespace antagonist {
 Capacity::Capacity(double allocation, double burst, unsigned workers, bool enabled,
-                   uint64_t period_ms, uint64_t seed, uint64_t on_ms, uint64_t off_ms)
-    : random_(seed), allocation_(allocation), burst_(burst), workers_(workers),
+                   uint64_t period_ms, uint64_t seed, uint64_t on_ms, uint64_t off_ms,
+                   double multiplier)
+    : random_(seed), constrained_(multiplier > 0 ? burst / multiplier : allocation),
+      burst_(burst), workers_(workers),
       enabled_(enabled), active_((random_() & 1) != 0),
       on_ms_(on_ms ? on_ms : period_ms), off_ms_(off_ms ? off_ms : period_ms),
       next_(Clock::now() + interval()) {}
@@ -24,6 +26,6 @@ double Capacity::available(Clock::time_point now) {
     active_ = !active_;
     next_ += interval();
   }
-  return active_ ? allocation_ : burst_;
+  return active_ ? constrained_ : burst_;
 }
 }

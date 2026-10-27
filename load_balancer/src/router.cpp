@@ -94,10 +94,13 @@ namespace lb {
     require(rc.wrr_weight_mode == "cpu" || rc.wrr_weight_mode == "latency",
             "wrr_weight_mode must be cpu or latency");
     rc.linear_alpha_us = cfg.get_double("linear_alpha_us", rc.linear_alpha_us);
+    rc.linear_lambda = cfg.get_double("linear_lambda", rc.linear_lambda);
     rc.c3_beta = cfg.get_double("c3_beta", rc.c3_beta);
     int64_t clients = cfg.get_int("num_clients", rc.num_clients);
     require(std::isfinite(rc.linear_alpha_us) && rc.linear_alpha_us > 0,
             "linear_alpha_us must be finite and > 0");
+    require(std::isfinite(rc.linear_lambda) && rc.linear_lambda >= 0 && rc.linear_lambda <= 1,
+            "linear_lambda must be in [0, 1]");
     require(std::isfinite(rc.c3_beta) && rc.c3_beta > 0 && rc.c3_beta <= 1,
             "c3_beta must be in (0, 1]");
     require(clients > 0 && clients <= std::numeric_limits<int>::max(),
@@ -129,6 +132,7 @@ namespace lb {
     deps.wrr_dynamic = cfg_.wrr_dynamic;
     deps.wrr_weight_mode = cfg_.wrr_weight_mode;
     deps.linear_alpha_us = cfg_.linear_alpha_us;
+    deps.linear_lambda = cfg_.linear_lambda;
     deps.num_clients = cfg_.num_clients;
     deps.c3_beta = cfg_.c3_beta;
     return make_policy(name, deps);
