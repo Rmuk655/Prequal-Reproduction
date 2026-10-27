@@ -108,7 +108,7 @@ available as `--wrr-weight-mode latency`: its weights depend on success
 fraction divided by observed latency. Both use the same smooth WRR scheduler.
 The latency-based variant is useful for comparison but is not the paper's WRR.
 
-Figure 7 uses all nine policies at 70% and 90%, with Q_RIF=0.75. Each trial
+The original Figure 7 profile uses all nine policies at 70% and 90%, with Q_RIF=0.75. Each trial
 starts fresh backends and clients. Matched seeds reproduce the workload and
 antagonist paths, but all policies remain subject to actual OS scheduling.
 Trial order is shuffled deterministically. The figure displays p90 and p99,
@@ -149,7 +149,7 @@ deadline penalty, rather than silently computing success-only percentiles.
 `*_censored` indicates a quantile dominated by these failed observations.
 Raw error statuses distinguish actual deadline expirations from other failures.
 
-The ten-server scaled configuration uses a pool of four, not the paper's pool
+The original ten-server configuration uses a pool of four, not the paper's pool
 of sixteen on a hundred-server fleet. This keeps the reuse formula's denominator
 positive; age, selected-probe reuse, and per-query oldest/worst removal remain
 enabled. The runner rejects incompatible scaled pool sizes.
@@ -183,6 +183,34 @@ uses 5% load, then freezes alpha across all policies and repeats.
 Linear lambda=0.10 is the older optimized variant, not the paper's 0.50
 baseline or the archive's separate alpha-normalized 0.6958 diagnostic.
 Charts identify the calibrated parameters explicitly.
+
+The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
+completed, covering three matched seeds for every policy/load combination.
+The low-load calibration measured alpha=35.4375 ms from 652 RIF=1 observations
+and nominal capacity=682.40 QPS. The measured intervals contain 886,869 requests,
+40 deadline expirations, and no dispatch drops. Prequal, C3 and Linear had no
+measured failures. Mean per-repeat percentiles are:
+
+| Policy | p90 / p99 at 70% (ms) | p90 / p99 at 90% (ms) |
+|---|---:|---:|
+| Random | 665.0 / 1923.5 | 980.6 / 3015.3 |
+| RR | 655.7 / 1995.3 | 974.8 / 3237.4 |
+| WRR | 611.3 / 1786.2 | 944.7 / 3039.6 |
+| LL | 117.8 / 507.6 | 102.6 / 492.0 |
+| LL-Po2C | 147.8 / 528.6 | 156.7 / 578.7 |
+| YARP-Po2C | 165.2 / 755.5 | 156.5 / 848.2 |
+| Linear | 88.8 / 506.0 | 82.9 / 506.7 |
+| C3 | 78.4 / 403.0 | 79.5 / 404.9 |
+| Prequal | 78.8 / 403.1 | 78.4 / 402.5 |
+
+This profile widens the separation from Random/RR/WRR and makes Prequal better
+than the calibrated Linear variant. It does **not** reproduce every Figure 7
+finding: Prequal and C3 effectively tie, LL still beats LL-Po2C, and YARP-Po2C
+remains slower than LL-Po2C. C3 and Prequal's per-repeat p99 sample standard
+deviations are roughly 60-65 ms, much larger than their 0.1-2.4 ms mean gaps.
+Do not interpret these results as a demonstrated 3-8% Prequal advantage or
+90% qualitative agreement. Figure 6 and the original Figure 7 artifacts remain
+unchanged.
 
 Plots can be regenerated without rerunning processes:
 
