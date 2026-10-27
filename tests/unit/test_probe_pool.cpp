@@ -58,6 +58,55 @@ TEST(add_and_size_snapshot_clear) {
   CHECK(pool.snapshot().empty());
 }
 
+TEST(scored_pool_consumes_best_current_duplicate_and_bumps_all_server_entries) {
+  auto params = unlimited_params();
+  params.q_rif = 0;
+  params.min_select_size = 2;
+  lb::ProbePool pool(params);
+  pool.set_scoring([](const lb::Probe& p) { return .5 * (p.latency_us + 100 * p.rif); });
+  pool.add(P(0, 0, 300, 0));
+  pool.add(P(0, 2, 10, 0));
+  for (int i = 0; i < 10; ++i) CHECK_EQ(*pool.select(at(0), {}, true), 0);
+  CHECK_EQ(pool.snapshot()[1].uses, 0);
+  pool.on_send(0, at(0));
+  auto probes = pool.snapshot();
+  CHECK_EQ(probes[0].uses, 0);
+  CHECK_EQ(probes[1].uses, 1); // HCL would have consumed the first entry
+  CHECK_EQ(probes[0].rif, 1u);
+  CHECK_EQ(probes[1].rif, 3u);
+  // A fallback still updates cached RIF, even below min_select_size.
+  pool.clear();
+  pool.add(P(1, 0, 1, 0));
+  CHECK(!pool.select(at(0), {}, true));
+  pool.on_send(1, at(0));
+  CHECK_EQ(pool.snapshot()[0].rif, 1u);
+}
+
+TEST(scored_pool_preserves_health_expiry_reuse_and_worst_removal) {
+  auto params = unlimited_params();
+  params.max_size = 3;
+  params.num_servers = 30;
+  params.r_probe = 3;
+  params.r_remove = 1;
+  params.delta = 0; // reuse budget=1
+  lb::ProbePool pool(params);
+  pool.set_scoring([](const lb::Probe& p) { return p.latency_us; });
+  pool.add(P(0, 0, 10, 0));
+  pool.add(P(1, 0, 20, 1));
+  pool.add(P(2, 0, 30, 2));
+  CHECK_EQ(*pool.select(at(2), [](int s) { return s != 0; }, true), 1);
+  pool.on_send(1, at(2));
+  CHECK(!has_server(pool.snapshot(), 1));
+  CHECK(has_server(pool.snapshot(), 0)); // ineligible probe was not consumed
+  pool.add(P(1, 0, 100, 3));
+  CHECK_EQ(pool.remove_per_query(at(3)), 1u); // oldest: server 0
+  CHECK_EQ(pool.remove_per_query(at(3)), 1u); // worst score: server 1
+  CHECK(!has_server(pool.snapshot(), 1));
+  CHECK_EQ(pool.size(), 1u);
+  CHECK(!pool.select(at(1003), {}, true)); // same expiry as HCL
+  CHECK_EQ(pool.size(), 0u);
+}
+
 TEST(add_resets_uses) {
   lb::ProbePool pool(unlimited_params());
   lb::Probe p = P(0, 1, 100, 0);

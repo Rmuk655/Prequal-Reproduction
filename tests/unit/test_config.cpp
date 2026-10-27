@@ -272,6 +272,24 @@ TEST(router_wrr_weight_mode) {
   CHECK_THROWS(lb::from_config(cfg));
 }
 
+TEST(router_linear_and_c3_cli_keys) {
+  config::Config cfg;
+  const char* args[] = {"prog", "--linear-alpha-us=321.5", "--num-clients=10", "--c3-beta=.25"};
+  cfg.parse_args(4, args);
+  auto rc = lb::from_config(cfg);
+  CHECK_NEAR(rc.linear_alpha_us, 321.5, 1e-12);
+  CHECK_EQ(rc.num_clients, 10);
+  CHECK_NEAR(rc.c3_beta, .25, 1e-12);
+  for (const auto& pair : std::vector<std::pair<std::string, std::string>>{
+           {"linear_alpha_us", "0"}, {"linear_alpha_us", "-1"}, {"linear_alpha_us", "nan"},
+           {"num_clients", "0"}, {"num_clients", "-1"}, {"num_clients", "2147483648"},
+           {"num_clients", "1.5"}, {"c3_beta", "0"}, {"c3_beta", "1.1"}, {"c3_beta", "inf"}}) {
+    config::Config bad;
+    bad.set(pair.first, pair.second);
+    CHECK_THROWS(lb::from_config(bad));
+  }
+}
+
 TEST(get_double_rejects_non_finite) {
   config::Config cfg;
   cfg.set("a", "inf");

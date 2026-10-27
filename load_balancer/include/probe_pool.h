@@ -94,24 +94,30 @@ namespace lb {
 
     // Server filter for select(); return false to skip that server's probes.
     using Eligible = std::function<bool(int server)>;
+    using Score = std::function<double(const Probe&)>;
+    // Alternate pool policies change ranking only, not the pool lifecycle.
+    // Callbacks run under the pool lock; they must never call back into the pool.
+    void set_scoring(Score score, std::function<void(const Probe&)> fresh = {});
 
-    // Expires stale probes, runs hcl_select over the probes whose server passes
+    // Expires stale probes, ranks all probes whose server passes
     // `eligible` (all, if empty), then: uses++ on the chosen probe (removed once
     // uses >= its budget) and rif++ on every probe for that server. Returns the
     // server, or nullopt if fewer than min_select_size eligible probes remain.
+    // Ranking uses HCL unless set_scoring supplies an alternate score.
     // Ineligible probes are left untouched. With defer=true only expiry occurs;
     // call on_send(actual_server) once the query really enters the send queue.
     std::optional<int> select(clock_utils::TimePoint now = clock_utils::now(),
                               const Eligible& eligible = {}, bool defer = false);
 
     // Deferred selection has no accounting side effects. At actual dispatch,
-    // consume one current best entry for this server, and bump all its RIFs.
+    // consume one current best entry for this server using the same scorer,
+    // and bump all its RIFs. Concurrent arrivals may change which entry is best.
     // No pending slot/reservation: concurrent or abandoned selects are safe.
     void on_send(int server, clock_utils::TimePoint now = clock_utils::now());
 
     // Expires stale probes, then removes floor/ceil(r_remove) probes using a
     // fractional accumulator (r_remove = 0.25 removes one every 4th call),
-    // alternating oldest / hcl_worst, starting with oldest. Returns how many
+    // alternating oldest / worst-ranked, starting with oldest. Returns how many
     // were removed by the r_remove rule (expired ones not counted).
     size_t remove_per_query(clock_utils::TimePoint now = clock_utils::now());
 
@@ -137,6 +143,8 @@ namespace lb {
     int draw_budget_locked();
     uint32_t threshold_locked(clock_utils::TimePoint now);
     void consume_locked(int server, std::optional<size_t> index);
+    std::optional<size_t> best_locked(const std::vector<Probe>& probes,
+                                      clock_utils::TimePoint now, bool worst = false);
 
     mutable std::mutex mu_;
     PoolParams params_;
@@ -146,6 +154,8 @@ namespace lb {
     std::vector<Probe> history_;   // raw responses, never locally RIF-bumped; <=4096, <=1s
     double remove_acc_ = 0.0;
     bool remove_oldest_next_ = true;
+    Score score_;
+    std::function<void(const Probe&)> fresh_;
   };
 
 }

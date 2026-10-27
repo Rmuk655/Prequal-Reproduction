@@ -12,6 +12,7 @@ add_library(lb_core STATIC
   src/policies/least_loaded.cpp
   src/policies/ll_po2c.cpp
   src/policies/prequal.cpp
+  src/policies/yarp_po2c.cpp
 )
 
 target_include_directories(lb_core PUBLIC include)

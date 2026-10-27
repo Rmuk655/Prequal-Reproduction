@@ -32,6 +32,10 @@
  *   cooldown_ms (1000)      wrr_dynamic (true)    min_select_size (2)
  *   wrr_weight_mode (cpu): cpu uses backend QPS / normalized worker CPU;
  *                         latency keeps the previous client-side proxy.
+ *   linear_alpha_us (1000): positive RIF=1 service cost in microseconds;
+ *                         the experiment runner must calibrate this value.
+ *   num_clients (1): positive total client count for C3's queue estimate.
+ *   c3_beta (0.5): fresh-sample EWMA weight in (0, 1].
  * Ranges are checked (std::runtime_error): rates finite in [0, 1000], *_ms
  * values at most one day, q_rif in [0, 1].
  * r_probe feeds both pool.r_probe (for b_reuse) and probe.r_probe; seed feeds
@@ -62,6 +66,9 @@ namespace lb {
     clock_utils::Duration cooldown = std::chrono::seconds(1);
     bool wrr_dynamic = true;
     std::string wrr_weight_mode = "cpu"; // cpu (paper) or latency (legacy client-side proxy)
+    double linear_alpha_us = 1000.0;
+    int num_clients = 1;
+    double c3_beta = 0.5;
   };
 
   // Throws std::runtime_error (from config::Config) on malformed numbers.

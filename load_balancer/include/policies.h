@@ -108,7 +108,8 @@ namespace lb {
     clock_utils::TimePoint last_recompute_;
   };
 
-  // Lowest client-local RIF among healthy servers; random tie-break.
+  // Lowest client-local RIF; ties go to the circular-nearest server to the
+  // last choice, skipping that choice when another tied server exists.
   class LeastLoadedPolicy : public Policy {
    public:
     explicit LeastLoadedPolicy(const PolicyDeps& deps);
@@ -119,7 +120,7 @@ namespace lb {
     const std::vector<ServerInfo>* servers_;
     ServerState* state_;
     std::mutex mu_;
-    std::mt19937_64 rng_;
+    int last_ = -1;
   };
 
   // Power of two choices: two distinct random healthy servers, lower
@@ -137,17 +138,49 @@ namespace lb {
     std::mt19937_64 rng_;
   };
 
-  // Prequal (async mode). select() only recommends a healthy pooled server,
+  // Poll all servers every 500ms for total server RIF. Picks never do I/O.
+  // Missing or older-than-2s samples fall back to a uniform healthy choice.
+  class YarpPo2cPolicy : public Policy {
+   public:
+    explicit YarpPo2cPolicy(const PolicyDeps& deps);
+    ~YarpPo2cPolicy() override;
+    int select() override;
+    std::string name() const override { return "yarp_po2c"; }
+    void start() override;
+    void stop() override;
+    ProbeStats probe_stats() const override;
+    void on_probe(int server, uint32_t rif,
+                  clock_utils::TimePoint now = clock_utils::now());
+
+   private:
+    const std::vector<ServerInfo>* servers_;
+    ServerState* state_;
+    struct Sample {
+      uint32_t rif = 0;
+      clock_utils::TimePoint received{};
+      bool valid = false;
+    };
+    std::mutex mu_;
+    std::mt19937_64 rng_;
+    std::vector<Sample> samples_;
+    std::unique_ptr<PolicyPoller> poller_;
+  };
+
+  // Shared pool policy: Prequal uses HCL, linear minimizes
+  // .5*(latency_us + alpha_us*RIF), and C3 minimizes (R-service)+qhat^3*service,
+  // where qhat=1+client_RIF*num_clients+fresh_probe_queue_EWMA.
+  // select() only recommends a healthy pooled server,
   // or random fallback. on_send() accounts reuse/RIF, schedules query-driven
   // probes and removes stale/worst entries. Dropped queries do none of these.
   // start()/stop() forward to the probe manager.
   class PrequalPolicy : public Policy {
    public:
-    explicit PrequalPolicy(const PolicyDeps& deps);
+    explicit PrequalPolicy(const PolicyDeps& deps, std::string mode = "prequal");
     ~PrequalPolicy() override;
 
     int select() override;
-    std::string name() const override { return "prequal"; }
+    std::string name() const override { return mode_; }
+    void on_response(int server, double rpc_us, double server_us, double service_us) override;
     void on_send(int server) override;
     void start() override;
     void stop() override;
@@ -166,6 +199,23 @@ namespace lb {
     std::mutex mu_;
     std::mt19937_64 rng_;
     std::atomic<uint64_t> fallbacks_{0};
+    // C3 estimates belong to this client. Only fresh probes update queue EWMA;
+    // repeated selection of a cached entry must not smooth the same sample.
+    struct Estimate {
+      double queue = 0;
+      double rpc = 0;
+      double service = 0;
+      bool has_queue = false;
+      bool has_response = false;
+    };
+    std::string mode_;
+    double alpha_us_;
+    int num_clients_;
+    double beta_;
+    std::mutex estimates_mu_;
+    std::vector<Estimate> estimates_;
+    void fresh_probe(const Probe& probe);
+    double score(const Probe& probe);
   };
 
 }

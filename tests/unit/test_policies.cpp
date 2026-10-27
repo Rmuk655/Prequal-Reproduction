@@ -80,7 +80,7 @@ namespace {
 TEST(factory_builds_every_policy) {
   std::vector<std::string> names = lb::policy_names();
   CHECK(names == (std::vector<std::string>{"random", "round_robin", "wrr", "least_loaded",
-                                           "ll_po2c", "prequal"}));
+                                           "ll_po2c", "prequal", "yarp_po2c", "linear", "c3"}));
   Fixture fx(3);
   for (const std::string& n : names) {
     auto p = lb::make_policy(n, fx.deps);
@@ -113,7 +113,8 @@ TEST(factory_rejects_bad_input) {
 
   lb::PolicyDeps no_transport = fx.deps;
   no_transport.transport = nullptr;
-  CHECK_THROWS(lb::make_policy("prequal", no_transport));
+  for (const std::string name : {"prequal", "linear", "c3", "yarp_po2c"})
+    CHECK_THROWS(lb::make_policy(name, no_transport));
 }
 
 TEST(factory_fills_prequal_num_servers) {
@@ -373,7 +374,7 @@ TEST(wrr_does_not_accept_probe_reply_as_telemetry) {
 
 // ---------------------------------------------------------------- least loaded
 
-TEST(least_loaded_picks_min_rif_random_ties) {
+TEST(least_loaded_picks_min_rif_cyclic_nearest_ties) {
   Fixture fx(4);
   // RIF = {3, 1, 2, 1}
   for (int i = 0; i < 3; ++i) fx.state.on_send(0);
@@ -386,7 +387,12 @@ TEST(least_loaded_picks_min_rif_random_ties) {
   REQUIRE(c.size() == 4u);
   CHECK_EQ(c[0], 0);
   CHECK_EQ(c[2], 0);
-  CHECK(c[1] > 800 && c[3] > 800);   // tie broken randomly
+  CHECK_EQ(c[1], 1000);
+  CHECK_EQ(c[3], 1000);
+  for (int i = 0; i < 10; ++i) {
+    CHECK_EQ(p.select(), 1);
+    CHECK_EQ(p.select(), 3);
+  }
 }
 
 TEST(least_loaded_tracks_inflight) {
@@ -402,6 +408,136 @@ TEST(least_loaded_tracks_inflight) {
   }
   CHECK(c == (std::vector<int>{10, 10, 10}));
   CHECK_EQ(fx.state.total_rif(), 30);
+}
+
+TEST(least_loaded_uses_both_directions_on_circle) {
+  Fixture fx(8);
+  lb::LeastLoadedPolicy p(fx.deps);
+  CHECK_EQ(p.select(), 0);
+  for (int i = 0; i < 7; ++i) fx.state.on_send(i);
+  CHECK_EQ(p.select(), 7);
+  fx.state.on_complete(0, 1, true);
+  fx.state.on_complete(5, 1, true);
+  // From 7, server 0 is one step backward around the circle; 5 is two.
+  CHECK_EQ(p.select(), 0);
+  CHECK_EQ(p.select(), 7); // skip the last choice when another minimum exists
+}
+
+TEST(linear_uses_full_pool_weights_and_commits_only_actual_sends) {
+  Fixture fx(5);
+  fx.deps.linear_alpha_us = 100;
+  fx.deps.pool.r_remove = 0;
+  fx.deps.pool.q_rif = 0;
+  lb::PrequalPolicy linear(fx.deps, "linear"), hcl(fx.deps);
+  auto now = clock_utils::now();
+  std::vector<lb::Probe> probes{{0, 0, 300, now}, {1, 2, 10, now},
+                               {2, 5, 500, now}, {3, 5, 500, now}, {4, 5, 500, now}};
+  for (const auto& probe : probes) {
+    linear.pool().add(probe);
+    hcl.pool().add(probe);
+  }
+  CHECK_EQ(hcl.select(), 0); // HCL with no cold servers prefers smallest RIF.
+  for (int i = 0; i < 20; ++i) CHECK_EQ(linear.select(), 1); // 105us < 150us
+  CHECK_EQ(linear.pool().snapshot()[1].uses, 0);
+  linear.on_send(1);
+  auto snapshot = linear.pool().snapshot();
+  CHECK_EQ(snapshot[1].uses, 1);
+  CHECK_EQ(snapshot[1].rif, 3u);
+  CHECK_EQ(linear.select(), 0); // now 155us > 150us
+}
+
+TEST(c3_cubic_fresh_queue_feedback_and_client_isolation) {
+  Fixture fx(2), other(2);
+  fx.deps.pool.r_remove = 0;
+  fx.deps.num_clients = 10;
+  lb::PrequalPolicy c3(fx.deps, "c3"), isolated(other.deps, "c3");
+  auto now = clock_utils::now();
+  for (auto* p : {&c3, &isolated}) {
+    p->pool().add({0, 1, 10, now});
+    p->pool().add({1, 0, 60, now});
+  }
+  CHECK_EQ(c3.select(), 1); // 2^3 * 10 = 80, versus 60
+  c3.pool().add({0, 0, 10, now}); // queue EWMA: (1 + 0)/2 = .5
+  for (int i = 0; i < 20; ++i) CHECK_EQ(c3.select(), 0); // 1.5^3 * 10 = 33.75
+  CHECK_EQ(isolated.select(), 1);
+  c3.on_response(0, 100, 1000000, 10); // use service, not queued server time
+  CHECK_EQ(c3.select(), 1); // (100-10) + 33.75
+  c3.on_response(0, 20, 1000000, 10);
+  CHECK_EQ(c3.select(), 1); // rpc EWMA=60; score=83.75
+  c3.on_response(0, 20, 1000000, 10);
+  CHECK_EQ(c3.select(), 1); // rpc EWMA=40; score=63.75
+  c3.on_response(0, 20, 1000000, 10);
+  CHECK_EQ(c3.select(), 0); // rpc EWMA=30; score=53.75
+  fx.state.on_send(0);
+  CHECK_EQ(c3.select(), 1); // outstanding client RIF multiplied by 10 clients
+  fx.state.on_complete(0, 1, true);
+  CHECK_EQ(c3.select(), 0);
+  CHECK_EQ(isolated.select(), 1);
+}
+
+TEST(c3_missing_service_and_zero_probe_latency_are_safe) {
+  Fixture fx(2);
+  lb::PrequalPolicy c3(fx.deps, "c3");
+  auto now = clock_utils::now();
+  c3.pool().add({0, 0, 0, now});
+  c3.pool().add({1, 0, 50, now});
+  CHECK_EQ(c3.select(), 0);
+  c3.on_response(0, 10, 5, 0);
+  CHECK_EQ(c3.select(), 0);
+  c3.on_response(0, 1000, 0, 0);
+  CHECK_EQ(c3.select(), 1);
+}
+
+TEST(yarp_cached_total_rif_ttl_and_client_isolation) {
+  Fixture fx(2), other(2);
+  lb::YarpPo2cPolicy p(fx.deps), isolated(other.deps);
+  auto now = clock_utils::now();
+  p.on_probe(0, 0, now);
+  p.on_probe(1, 100, now);
+  isolated.on_probe(0, 100, now);
+  isolated.on_probe(1, 0, now);
+  for (int i = 0; i < 20; ++i) fx.state.on_send(0);
+  for (int i = 0; i < 50; ++i) {
+    CHECK_EQ(p.select(), 0); // ignores client-local RIF and uses cached total RIF
+    CHECK_EQ(isolated.select(), 1);
+  }
+  p.on_probe(0, 100, now);
+  p.on_probe(1, 0, now);
+  CHECK_EQ(p.select(), 1);
+  p.on_probe(0, 0, now - std::chrono::seconds(3));
+  p.on_probe(1, 100, now - std::chrono::seconds(3));
+  auto counts = fx.counts(p, 1000);
+  CHECK(counts[0] > 400 && counts[1] > 400);
+}
+
+TEST(yarp_polling_refreshes_cache_without_query_path_probes) {
+  test_support::FakeBackend a, b;
+  a.set_probe_reply(0, 100);
+  b.set_probe_reply(100, 100);
+  REQUIRE(a.start());
+  REQUIRE(b.start());
+  Fixture fx(2);
+  fx.servers[0].endpoint = a.endpoint();
+  fx.servers[1].endpoint = b.endpoint();
+  lb::YarpPo2cPolicy p(fx.deps);
+  p.start();
+  auto deadline = clock_utils::now() + std::chrono::seconds(2);
+  while (p.probe_stats().received < 2 && clock_utils::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  p.stop();
+  REQUIRE(p.probe_stats().received >= 2);
+  auto sent = p.probe_stats().sent;
+  a.set_probe_reply(100, 100);
+  b.set_probe_reply(0, 100);
+  for (int i = 0; i < 50; ++i) CHECK_EQ(p.select(), 0);
+  CHECK_EQ(p.probe_stats().sent, sent);
+  p.start();
+  deadline = clock_utils::now() + std::chrono::seconds(2);
+  while (p.probe_stats().received < sent + 2 && clock_utils::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  p.stop();
+  REQUIRE(p.probe_stats().received >= sent + 2);
+  CHECK_EQ(p.select(), 1);
 }
 
 TEST(least_loaded_skips_unhealthy_even_if_idle) {

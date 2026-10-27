@@ -1,6 +1,7 @@
 #include "router.h"
 
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -92,6 +93,16 @@ namespace lb {
     rc.wrr_weight_mode = cfg.get_string("wrr_weight_mode", rc.wrr_weight_mode);
     require(rc.wrr_weight_mode == "cpu" || rc.wrr_weight_mode == "latency",
             "wrr_weight_mode must be cpu or latency");
+    rc.linear_alpha_us = cfg.get_double("linear_alpha_us", rc.linear_alpha_us);
+    rc.c3_beta = cfg.get_double("c3_beta", rc.c3_beta);
+    int64_t clients = cfg.get_int("num_clients", rc.num_clients);
+    require(std::isfinite(rc.linear_alpha_us) && rc.linear_alpha_us > 0,
+            "linear_alpha_us must be finite and > 0");
+    require(std::isfinite(rc.c3_beta) && rc.c3_beta > 0 && rc.c3_beta <= 1,
+            "c3_beta must be in (0, 1]");
+    require(clients > 0 && clients <= std::numeric_limits<int>::max(),
+            "num_clients must be in [1, INT_MAX]");
+    rc.num_clients = static_cast<int>(clients);
     return rc;
   }
 
@@ -117,6 +128,9 @@ namespace lb {
     deps.seed = cfg_.seed;
     deps.wrr_dynamic = cfg_.wrr_dynamic;
     deps.wrr_weight_mode = cfg_.wrr_weight_mode;
+    deps.linear_alpha_us = cfg_.linear_alpha_us;
+    deps.num_clients = cfg_.num_clients;
+    deps.c3_beta = cfg_.c3_beta;
     return make_policy(name, deps);
   }
 

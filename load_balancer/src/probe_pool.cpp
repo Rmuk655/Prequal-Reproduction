@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 #include "candidate_selection.h"
 
@@ -55,6 +56,7 @@ namespace lb {
 
   void ProbePool::add(const Probe& probe) {
     std::lock_guard<std::mutex> lk(mu_);
+    if (fresh_) fresh_(probe);
     history_.push_back(probe);
     if (history_.size() > 4096) history_.erase(history_.begin());
     Entry e{probe, draw_budget_locked()};
@@ -65,6 +67,32 @@ namespace lb {
       auto oldest = oldest_index(probes_locked());
       entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*oldest));
     }
+  }
+
+  void ProbePool::set_scoring(Score score, std::function<void(const Probe&)> fresh) {
+    std::lock_guard<std::mutex> lk(mu_);
+    score_ = std::move(score);
+    fresh_ = std::move(fresh);
+  }
+
+  std::optional<size_t> ProbePool::best_locked(const std::vector<Probe>& probes,
+                                               clock_utils::TimePoint now, bool worst) {
+    if (!score_) {
+      const auto threshold = threshold_locked(now);
+      return worst ? hcl_worst(probes, params_.q_rif, threshold)
+                   : hcl_select(probes, params_.q_rif, threshold);
+    }
+    if (probes.empty()) return std::nullopt;
+    size_t best = 0;
+    double value = score_(probes[0]);
+    for (size_t i = 1; i < probes.size(); ++i) {
+      double next = score_(probes[i]);
+      if (worst ? next > value : next < value) {
+        best = i;
+        value = next;
+      }
+    }
+    return best;
   }
 
   uint32_t ProbePool::threshold_locked(clock_utils::TimePoint now) {
@@ -85,7 +113,6 @@ namespace lb {
   void ProbePool::on_send(int server, clock_utils::TimePoint now) {
     std::lock_guard<std::mutex> lk(mu_);
     expire_locked(now);
-    const auto threshold = threshold_locked(now);
     std::vector<Probe> candidates;
     std::vector<size_t> indices;
     for (size_t i = 0; i < entries_.size(); ++i) {
@@ -93,7 +120,7 @@ namespace lb {
       candidates.push_back(entries_[i].probe);
       indices.push_back(i);
     }
-    auto best = hcl_select(candidates, params_.q_rif, threshold);
+    auto best = best_locked(candidates, now);
     consume_locked(server, best ? std::optional<size_t>(indices[*best]) : std::nullopt);
   }
 
@@ -115,7 +142,7 @@ namespace lb {
     }
     if (cand.empty() || cand.size() < params_.min_select_size) return std::nullopt;
 
-    auto pick = hcl_select(cand, params_.q_rif, threshold_locked(now));
+    auto pick = best_locked(cand, now);
     if (!pick) return std::nullopt;
     const size_t idx = where[*pick];
     const int server = entries_[idx].probe.server;
@@ -145,8 +172,7 @@ namespace lb {
       std::vector<Probe> probes = probes_locked();
       // Alternate oldest (staleness) and HCL-worst (degradation).
       std::optional<size_t> idx = remove_oldest_next_ ? oldest_index(probes)
-                                                      : hcl_worst(probes, params_.q_rif,
-                                                                  threshold_locked(now));
+                                                      : best_locked(probes, now, true);
       if (!idx) break;
       entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(*idx));
       remove_oldest_next_ = !remove_oldest_next_;

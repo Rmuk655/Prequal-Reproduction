@@ -7,7 +7,8 @@
 namespace lb {
 
   std::vector<std::string> policy_names() {
-    return {"random", "round_robin", "wrr", "least_loaded", "ll_po2c", "prequal"};
+    return {"random", "round_robin", "wrr", "least_loaded", "ll_po2c", "prequal",
+            "yarp_po2c", "linear", "c3"};
   }
 
   std::unique_ptr<Policy> make_policy(const std::string& name, const PolicyDeps& deps_in) {
@@ -28,9 +29,10 @@ namespace lb {
     if (name == "wrr") return std::make_unique<WrrPolicy>(deps);
     if (name == "least_loaded") return std::make_unique<LeastLoadedPolicy>(deps);
     if (name == "ll_po2c") return std::make_unique<LlPo2cPolicy>(deps);
-    if (name == "prequal") {
-      if (!deps.transport) throw std::invalid_argument("make_policy: prequal needs deps.transport");
-      return std::make_unique<PrequalPolicy>(deps);
+    if (name == "prequal" || name == "linear" || name == "c3" || name == "yarp_po2c") {
+      if (!deps.transport) throw std::invalid_argument("make_policy: " + name + " needs deps.transport");
+      if (name == "yarp_po2c") return std::make_unique<YarpPo2cPolicy>(deps);
+      return std::make_unique<PrequalPolicy>(deps, name);
     }
 
     std::string known;

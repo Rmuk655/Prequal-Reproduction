@@ -268,7 +268,7 @@ TEST(end_to_end_every_policy) {
     CHECK(s.achieved_qps > 0);
     uint64_t q_after = b0.queries_received() + b1.queries_received() + b2.queries_received();
     CHECK_EQ(q_after - q_before, s.sent);
-    if (policy == "prequal") {
+    if (policy == "prequal" || policy == "linear" || policy == "c3" || policy == "yarp_po2c") {
       CHECK(s.probes_sent > 0);
     } else {
       CHECK_EQ(s.probes_sent, 0u);

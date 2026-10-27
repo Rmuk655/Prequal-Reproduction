@@ -1,5 +1,6 @@
 #include "policies.h"
 
+#include <algorithm>
 #include <limits>
 
 #include "candidate_selection.h"
@@ -7,7 +8,7 @@
 namespace lb {
 
   LeastLoadedPolicy::LeastLoadedPolicy(const PolicyDeps& deps)
-      : servers_(deps.servers), state_(deps.state), rng_(derive_seed(deps.seed, seed_stream::kPolicy)) {}
+      : servers_(deps.servers), state_(deps.state) {}
 
   int LeastLoadedPolicy::select() {
     std::vector<int> healthy = healthy_indices(*state_, clock_utils::now());
@@ -27,10 +28,25 @@ namespace lb {
         ties.push_back(i);
       }
     }
-    // Random tie-break so an idle cluster doesn't funnel everything to server 0.
-    if (ties.size() == 1) return ties[0];
     std::lock_guard<std::mutex> lk(mu_);
-    return pick_uniform(ties, rng_);
+    int chosen = ties[0];
+    int nearest = static_cast<int>(servers_->size()) + 1;
+    for (int i : ties) {
+      if (i == last_ && ties.size() > 1) continue;
+      int distance = 0;
+      if (last_ >= 0) {
+        int n = static_cast<int>(servers_->size());
+        int forward = (i - last_ + n) % n;
+        int backward = (last_ - i + n) % n;
+        distance = std::min(forward, backward);
+      }
+      if (distance < nearest) {
+        nearest = distance;
+        chosen = i;
+      }
+    }
+    last_ = chosen;
+    return chosen;
   }
 
 }

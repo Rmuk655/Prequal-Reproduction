@@ -62,6 +62,11 @@ namespace {
       "  --cooldown-ms N        time before an unhealthy server is retried (default 1000)\n"
       "  --wrr-dynamic BOOL     adapt weights; false keeps static weights (default true)\n"
       "  --wrr-weight-mode MODE cpu (paper QPS/normalized CPU, default) or latency (legacy)\n"
+      "  --linear-alpha-us X    positive RIF=1 service cost; calibrate in runner (default 1000)\n"
+      "  --num-clients N        positive total client count for C3 (default 1)\n"
+      "  --c3-beta X            fresh-sample EWMA weight in (0,1] (default 0.5)\n"
+      "                         linear/c3 reuse Prequal's full pool; YARP polls every 500ms,\n"
+      "                         caches total server RIF for 2s, then falls back to random\n"
       "\n"
       "Other:\n"
       "  --config FILE          read `key = value` lines (same keys, '-' or '_'); CLI wins\n"
@@ -75,6 +80,7 @@ namespace {
       "q_rif", "r_probe", "r_remove", "delta", "pool_size", "min_select_size", "probe_max_age_ms",
       "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
       "cooldown_ms", "wrr_dynamic", "wrr_weight_mode", "start_us", "policy_phases",
+      "linear_alpha_us", "num_clients", "c3_beta",
   };
 
   std::string usage() {
