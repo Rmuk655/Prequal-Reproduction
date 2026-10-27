@@ -1,0 +1,41 @@
+#include "policy.h"
+
+#include <stdexcept>
+
+#include "policies.h"
+
+namespace lb {
+
+  std::vector<std::string> policy_names() {
+    return {"random", "round_robin", "wrr", "least_loaded", "ll_po2c", "prequal"};
+  }
+
+  std::unique_ptr<Policy> make_policy(const std::string& name, const PolicyDeps& deps_in) {
+    if (!deps_in.servers) throw std::invalid_argument("make_policy: deps.servers is null");
+    if (!deps_in.state) throw std::invalid_argument("make_policy: deps.state is null");
+    // Policies return indices valid for both; a mismatch would mean out-of-range picks.
+    if (deps_in.state->size() != deps_in.servers->size()) {
+      throw std::invalid_argument("make_policy: deps.state has " +
+                                  std::to_string(deps_in.state->size()) + " servers but deps.servers has " +
+                                  std::to_string(deps_in.servers->size()));
+    }
+
+    PolicyDeps deps = deps_in;
+    if (deps.pool.num_servers == 0) deps.pool.num_servers = deps.servers->size();
+
+    if (name == "random") return std::make_unique<RandomPolicy>(deps);
+    if (name == "round_robin") return std::make_unique<RoundRobinPolicy>(deps);
+    if (name == "wrr") return std::make_unique<WrrPolicy>(deps);
+    if (name == "least_loaded") return std::make_unique<LeastLoadedPolicy>(deps);
+    if (name == "ll_po2c") return std::make_unique<LlPo2cPolicy>(deps);
+    if (name == "prequal") {
+      if (!deps.transport) throw std::invalid_argument("make_policy: prequal needs deps.transport");
+      return std::make_unique<PrequalPolicy>(deps);
+    }
+
+    std::string known;
+    for (const std::string& n : policy_names()) known += (known.empty() ? "" : ", ") + n;
+    throw std::invalid_argument("make_policy: unknown policy '" + name + "' (known: " + known + ")");
+  }
+
+}

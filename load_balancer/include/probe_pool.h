@@ -1,0 +1,135 @@
+#pragma once
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <random>
+#include <vector>
+
+#include "clock.h"
+#include "probe.h"
+
+/*
+ * Prequal's probe pool (paper §4, "The probe pool" and "Probe reuse and
+ * removal"). Holds at most `max_size` recent probe responses and answers
+ * "which server should the next query go to?" without touching the network.
+ *
+ * Probes leave the pool for four reasons:
+ *   1. add() on a full pool evicts the oldest probe;
+ *   2. probes older than `max_age` expire (checked in select/remove_per_query/expire);
+ *   3. a probe is removed once it has been used for its reuse budget;
+ *   4. remove_per_query() drops r_remove probes per query on average,
+ *      alternating oldest / HCL-worst.
+ *
+ * Reuse budget (paper eq. 1), m = max_size, n = num_servers:
+ *   b_reuse = max(1, (1 + delta) / ((1 - m/n) * r_probe - r_remove))
+ * If the denominator is <= 0 (e.g. m >= n, common with few servers) the budget
+ * is unlimited (+infinity); age and per-query removal then bound probe life.
+ * A fractional budget is randomly rounded to floor/ceil per probe on add(),
+ * preserving the expectation.
+ *
+ * On each selection the RIF of *every* probe for the chosen server is
+ * incremented by 1 (the client just added a query there); latency is left
+ * unchanged, as in the paper. Bumping only the chosen entry would let an older
+ * duplicate probe for the same server (common when m >= n and reuse is
+ * unlimited) keep advertising the pre-query RIF and attract the next query too.
+ *
+ * select() can be given an eligibility predicate (e.g. "server is healthy"):
+ * ineligible probes are ignored, not consumed, so HCL picks the best eligible
+ * probe and RIF++ / uses++ land on the server that really gets the query.
+ *
+ * Thread safety: all methods lock an internal mutex.
+ *
+ * Usage Example
+ *
+ * #include "probe_pool.h"
+ *
+ * lb::PoolParams p;
+ * p.num_servers = 10;
+ * lb::ProbePool pool(p, seed);
+ * pool.add({3, 2, 900.0, clock_utils::now()});   // server 3, rif 2, 900us
+ * auto now = clock_utils::now();
+ * std::optional<int> server = pool.select(now);  // nullopt -> caller falls back
+ * pool.remove_per_query(now);
+ */
+
+namespace lb {
+
+  struct PoolParams {
+    size_t max_size = 16;                                        // m
+    clock_utils::Duration max_age = std::chrono::seconds(1);
+    double q_rif = 0.84;                                         // HCL hot/cold quantile
+    double r_probe = 3.0;                                        // probes per query
+    double r_remove = 1.0;                                       // removals per query
+    double delta = 1.0;                                          // net pool drift rate
+    size_t num_servers = 0;                                      // n; Router/factory fill this in
+    // select() returns nullopt (caller falls back to random) while fewer
+    // eligible probes than this remain after expiry. Paper §4: "it is useful to
+    // invoke this fallback whenever the pool occupancy drops below 2".
+    // 1 = fall back only when empty.
+    size_t min_select_size = 2;
+  };
+
+  // Paper eq. 1. Returns +infinity when the denominator is <= 0 or num_servers == 0.
+  double compute_b_reuse(const PoolParams& params);
+
+  class ProbePool {
+   public:
+    explicit ProbePool(PoolParams params, uint64_t seed = 1);
+
+    ProbePool(const ProbePool&) = delete;
+    ProbePool& operator=(const ProbePool&) = delete;
+
+    // Inserts `probe` (its `uses` is reset to 0); evicts the oldest if full.
+    void add(const Probe& probe);
+
+    // Server filter for select(); return false to skip that server's probes.
+    using Eligible = std::function<bool(int server)>;
+
+    // Expires stale probes, runs hcl_select over the probes whose server passes
+    // `eligible` (all, if empty), then: uses++ on the chosen probe (removed once
+    // uses >= its budget) and rif++ on every probe for that server. Returns the
+    // server, or nullopt if fewer than min_select_size eligible probes remain.
+    // Ineligible probes are left untouched.
+    std::optional<int> select(clock_utils::TimePoint now = clock_utils::now(),
+                              const Eligible& eligible = {});
+
+    // Expires stale probes, then removes floor/ceil(r_remove) probes using a
+    // fractional accumulator (r_remove = 0.25 removes one every 4th call),
+    // alternating oldest / hcl_worst, starting with oldest. Returns how many
+    // were removed by the r_remove rule (expired ones not counted).
+    size_t remove_per_query(clock_utils::TimePoint now = clock_utils::now());
+
+    // Drops probes with now - received > max_age. Returns how many.
+    size_t expire(clock_utils::TimePoint now = clock_utils::now());
+
+    size_t size() const;
+    std::vector<Probe> snapshot() const;   // copy, in insertion order; no expiry
+    void clear();
+
+    const PoolParams& params() const { return params_; }
+    double b_reuse() const { return b_reuse_; }   // as computed from params (may be inf)
+
+   private:
+    struct Entry {
+      Probe probe;
+      int budget;                  // rounded b_reuse for this probe (INT_MAX if unlimited)
+    };
+
+    // Helpers assume mu_ is held.
+    size_t expire_locked(clock_utils::TimePoint now);
+    std::vector<Probe> probes_locked() const;
+    int draw_budget_locked();
+
+    mutable std::mutex mu_;
+    PoolParams params_;
+    double b_reuse_;
+    std::mt19937_64 rng_;
+    std::vector<Entry> entries_;   // insertion order; "oldest" always means smallest `received`
+    double remove_acc_ = 0.0;
+    bool remove_oldest_next_ = true;
+  };
+
+}

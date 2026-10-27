@@ -1,0 +1,242 @@
+#include <atomic>
+#include <csignal>
+#include <cstdlib>
+#include <exception>
+#include <iostream>
+#include <memory>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "config.h"
+#include "generator.h"
+#include "policy.h"
+#include "ramp_schedule.h"
+#include "router.h"
+#include "transport.h"
+
+/*
+ * workload_generator: open-loop client that drives the backends through the
+ * client-side load balancer and reports latency percentiles.
+ *
+ *   workload_generator --servers 127.0.0.1:9001,127.0.0.1:9002 \
+ *       --policy prequal --ramp "10s:200,20s:200-800" --out run.csv
+ */
+
+namespace {
+
+  const char* kUsage =
+      "usage: workload_generator --servers HOST:PORT[,HOST:PORT...] [options]\n"
+      "\n"
+      "Load:\n"
+      "  --ramp SPEC            stages \"DUR:QPS\" or \"DUR:START-END\", e.g. \"10s:100,20s:100-400\"\n"
+      "  --qps N                constant rate (used when --ramp is absent)\n"
+      "  --duration D           length of the constant-rate run, e.g. 30, 30s, 500ms (default 10s)\n"
+      "  --cost-mean X          mean query cost in work units (default 1000)\n"
+      "  --cost-sd X            cost standard deviation (default: same as cost-mean)\n"
+      "  --seed N               RNG seed for arrivals, costs and the policy (default 1)\n"
+      "  --timeout-ms N         per-request timeout (default 2000)\n"
+      "  --max-outstanding N    per-server outstanding cap; extra requests are dropped,\n"
+      "                         0 = unlimited (default 256)\n"
+      "  --out FILE             write one CSV row per request\n"
+      "\n"
+      "Load balancer:\n"
+      "  --policy NAME          one of: POLICIES (default prequal)\n"
+      "  --weights W1,W2,...    static per-server weights for wrr (default all 1)\n"
+      "  --q-rif X              hot/cold RIF quantile (default 0.84)\n"
+      "  --r-probe X            probes per query (default 3)\n"
+      "  --r-remove X           pool removals per query (default 1)\n"
+      "  --delta X              reuse-budget slack (default 1)\n"
+      "  --pool-size N          probe pool capacity (default 16)\n"
+      "  --min-select-size N    fall back to random below this many usable probes\n"
+      "                         (default 2, as the paper suggests; 1 = only when empty)\n"
+      "  --probe-max-age-ms N   probe expiry (default 1000)\n"
+      "  --probe-timeout-ms N   probe reply timeout (default 50)\n"
+      "  --idle-probe-ms N      idle probing interval (default 100)\n"
+      "  --ewma-alpha X         latency EWMA weight (default 0.2)\n"
+      "  --unhealthy-after N    consecutive errors before a server is skipped (default 3)\n"
+      "  --cooldown-ms N        time before an unhealthy server is retried (default 1000)\n"
+      "  --wrr-dynamic BOOL     recompute wrr weights from observed latency (default true)\n"
+      "\n"
+      "Other:\n"
+      "  --config FILE          read `key = value` lines (same keys, '-' or '_'); CLI wins\n"
+      "  --help                 show this message\n";
+
+  // Every key this binary understands; anything else gets a warning (it may be
+  // meant for another component sharing the config file, so it isn't fatal).
+  const std::set<std::string> kKnownKeys = {
+      "config", "help", "servers", "weights", "policy", "ramp", "qps", "duration",
+      "cost_mean", "cost_sd", "seed", "out", "timeout_ms", "max_outstanding",
+      "q_rif", "r_probe", "r_remove", "delta", "pool_size", "min_select_size", "probe_max_age_ms",
+      "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
+      "cooldown_ms", "wrr_dynamic",
+  };
+
+  std::string usage() {
+    std::string text = kUsage;
+    std::string names;
+    for (const auto& n : lb::policy_names()) names += (names.empty() ? "" : ", ") + n;
+    auto pos = text.find("POLICIES");
+    if (pos != std::string::npos) text.replace(pos, 8, names);
+    return text;
+  }
+
+  // Signal handler -> generator. A lock-free atomic store is async-signal-safe.
+  std::atomic<wg::Generator*> g_generator{nullptr};
+
+  extern "C" void on_signal(int) {
+    if (wg::Generator* g = g_generator.load()) g->request_stop();
+  }
+
+  void install_signal_handlers() {
+    struct sigaction sa {};
+    sa.sa_handler = on_signal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESETHAND;   // a second Ctrl-C kills the process outright
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+  }
+
+  std::vector<double> parse_weights(const std::string& spec, size_t n) {
+    std::vector<double> out;
+    std::stringstream ss(spec);
+    std::string item;
+    while (std::getline(ss, item, ',')) {
+      config::Config tmp;   // reuse Config's strict number parsing
+      tmp.set("w", item);
+      double w = tmp.get_double("w", 0.0);
+      if (!(w > 0.0)) throw std::runtime_error("weights: '" + item + "' must be a positive number");
+      out.push_back(w);
+    }
+    if (out.size() != n) {
+      throw std::runtime_error("weights: got " + std::to_string(out.size()) + " values for " +
+                               std::to_string(n) + " servers");
+    }
+    return out;
+  }
+
+  struct Options {
+    std::vector<lb::ServerInfo> servers;
+    lb::RouterConfig router;
+    wg::GeneratorConfig gen;
+  };
+
+  // Throws std::exception with a user-facing message on any bad input.
+  Options build_options(const config::Config& cfg) {
+    Options o;
+
+    if (!cfg.has("servers") || cfg.get_string("servers").empty()) {
+      throw std::runtime_error("--servers is required");
+    }
+    auto endpoints = config::parse_endpoints(cfg.get_string("servers"));
+    if (endpoints.empty()) throw std::runtime_error("--servers lists no endpoints");
+    std::vector<double> weights(endpoints.size(), 1.0);
+    if (cfg.has("weights")) weights = parse_weights(cfg.get_string("weights"), endpoints.size());
+    for (size_t i = 0; i < endpoints.size(); ++i) {
+      o.servers.push_back(lb::ServerInfo{static_cast<int>(i), endpoints[i], weights[i]});
+    }
+
+    o.router = lb::from_config(cfg);
+    bool known_policy = false;
+    for (const auto& n : lb::policy_names()) known_policy |= (n == o.router.policy);
+    if (!known_policy) throw std::runtime_error("unknown policy '" + o.router.policy + "'");
+
+    if (cfg.has("ramp")) {
+      if (cfg.has("qps")) std::cerr << "warning: --ramp given; ignoring --qps/--duration\n";
+      o.gen.schedule = wg::RampSchedule::parse(cfg.get_string("ramp"));
+    } else if (cfg.has("qps")) {
+      double qps = cfg.get_double("qps", 0.0);
+      if (!(qps >= 0.0)) throw std::runtime_error("--qps must be non-negative");
+      // Reuse the ramp parser so --duration accepts the same units as --ramp.
+      std::string dur = cfg.get_string("duration", "10s");
+      o.gen.schedule = wg::RampSchedule::parse(dur + ":" + cfg.get_string("qps"));
+    } else {
+      throw std::runtime_error("need --ramp SPEC or --qps N");
+    }
+
+    o.gen.cost_mean = cfg.get_double("cost_mean", 1000.0);
+    o.gen.cost_sd = cfg.get_double("cost_sd", o.gen.cost_mean);
+    if (!(o.gen.cost_mean > 0.0)) throw std::runtime_error("--cost-mean must be positive");
+    if (!(o.gen.cost_sd >= 0.0)) throw std::runtime_error("--cost-sd must be non-negative");
+
+    int64_t seed = cfg.get_int("seed", 1);
+    o.gen.seed = static_cast<uint64_t>(seed);
+
+    int64_t timeout_ms = cfg.get_int("timeout_ms", 2000);
+    // Upper bound keeps `now + request_timeout` far from Duration overflow.
+    if (timeout_ms <= 0 || timeout_ms > 24LL * 3600 * 1000)
+      throw std::runtime_error("--timeout-ms must be in [1, 86400000] (1 day)");
+    o.gen.request_timeout = std::chrono::milliseconds(timeout_ms);
+
+    int64_t cap = cfg.get_int("max_outstanding", 256);
+    if (cap < 0 || cap > 1000000000) throw std::runtime_error("--max-outstanding out of range");
+    o.gen.max_outstanding_per_server = static_cast<int>(cap);
+
+    o.gen.out_csv = cfg.get_string("out", "");
+    return o;
+  }
+
+}  // namespace
+
+int main(int argc, char* argv[]) {
+  config::Config cfg;
+  Options opts;
+  try {
+    std::vector<std::string> positional = cfg.parse_args(argc, argv);
+    for (const auto& p : positional) {
+      if (p == "-h" || p == "help") {
+        std::cout << usage();
+        return 0;
+      }
+    }
+    if (cfg.get_bool("help", false)) {
+      std::cout << usage();
+      return 0;
+    }
+    if (!positional.empty()) throw std::runtime_error("unexpected argument '" + positional[0] + "'");
+    if (cfg.has("config")) cfg.load_file(cfg.get_string("config"));
+
+    for (const auto& kv : cfg.values()) {
+      if (!kKnownKeys.count(kv.first)) std::cerr << "warning: unknown option '" << kv.first << "'\n";
+    }
+    opts = build_options(cfg);
+  } catch (const std::exception& e) {
+    std::cerr << "workload_generator: " << e.what() << "\n(run with --help for usage)\n";
+    return 2;
+  }
+
+  std::shared_ptr<transport::Transport> transport = transport::make_tcp();
+  std::unique_ptr<lb::Router> router;
+  try {
+    router = std::make_unique<lb::Router>(opts.servers, opts.router, transport);
+  } catch (const std::exception& e) {
+    std::cerr << "workload_generator: " << e.what() << "\n";
+    return 2;
+  }
+
+  std::cout << "policy=" << router->policy_name() << " servers=" << opts.servers.size()
+            << " duration=" << opts.gen.schedule.total_seconds() << "s"
+            << " expected_requests=" << static_cast<uint64_t>(opts.gen.schedule.expected_requests())
+            << " cost_mean=" << opts.gen.cost_mean << " cost_sd=" << opts.gen.cost_sd
+            << " seed=" << opts.gen.seed << "\n";
+
+  int rc = 0;
+  try {
+    wg::Generator gen(opts.gen, *router, transport);
+    router->start();
+    g_generator.store(&gen);
+    install_signal_handlers();
+    wg::Summary s = gen.run();
+    g_generator.store(nullptr);
+    router->stop();
+    wg::print_summary(std::cout, s);
+  } catch (const std::exception& e) {
+    g_generator.store(nullptr);
+    std::cerr << "workload_generator: run failed: " << e.what() << "\n";
+    rc = 1;
+  }
+  router->stop();
+  return rc;
+}

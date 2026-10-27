@@ -1,0 +1,102 @@
+#pragma once
+#include <chrono>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "clock.h"
+#include "config.h"
+#include "policy.h"
+#include "probe_manager.h"
+#include "probe_pool.h"
+#include "server_state.h"
+#include "transport.h"
+
+/*
+ * Client-side load balancer facade: owns the ServerState and the selected
+ * Policy. The workload generator (or any client) asks route() where to send a
+ * query, then reports on_send() when it goes out and on_complete() when it
+ * finishes. route() never blocks on the network.
+ *
+ * Thread safety: route/on_send/on_complete and the accessors may be called
+ * concurrently. start()/stop() are idempotent; the destructor stops.
+ *
+ * Config keys read by from_config() (defaults in parentheses):
+ *   policy (prequal)        q_rif (0.84)          r_probe (3)
+ *   r_remove (1)            delta (1)             pool_size (16)
+ *   probe_max_age_ms (1000) probe_timeout_ms (50) idle_probe_ms (100)
+ *   seed (1)                ewma_alpha (0.2)      unhealthy_after (3)
+ *   cooldown_ms (1000)      wrr_dynamic (true)    min_select_size (2)
+ * Ranges are checked (std::runtime_error): rates finite in [0, 1000], *_ms
+ * values at most one day, q_rif in [0, 1].
+ * r_probe feeds both pool.r_probe (for b_reuse) and probe.r_probe; seed feeds
+ * seed and probe.seed.
+ *
+ * Usage Example
+ *
+ * #include "router.h"
+ *
+ * lb::Router router(servers, lb::from_config(cfg), transport::make_tcp());
+ * router.start();
+ * int s = router.route();
+ * router.on_send(s);
+ * ... send query to router.servers()[s].endpoint ...
+ * router.on_complete(s, latency_us, ok);
+ * router.stop();
+ */
+
+namespace lb {
+
+  struct RouterConfig {
+    std::string policy = "prequal";
+    PoolParams pool;               // num_servers is overwritten by Router
+    ProbeParams probe;
+    uint64_t seed = 1;
+    double ewma_alpha = 0.2;
+    int unhealthy_after = 3;
+    clock_utils::Duration cooldown = std::chrono::seconds(1);
+    bool wrr_dynamic = true;
+  };
+
+  // Throws std::runtime_error (from config::Config) on malformed numbers.
+  RouterConfig from_config(const config::Config& cfg);
+
+  class Router {
+   public:
+    // Throws std::invalid_argument on an unknown policy name or empty server list.
+    Router(std::vector<ServerInfo> servers, RouterConfig cfg,
+           std::shared_ptr<transport::Transport> transport);
+    ~Router();
+
+    Router(const Router&) = delete;
+    Router& operator=(const Router&) = delete;
+
+    void start();
+    void stop();
+
+    // Server index to send the next query to, -1 if none.
+    int route();
+    // Must be paired 1:1 (on_complete also for errors/timeouts/connection failures).
+    void on_send(int server);
+    void on_complete(int server, double latency_us, bool ok);
+
+    const std::vector<ServerInfo>& servers() const { return servers_; }
+    ServerState& state() { return state_; }
+    const ServerState& state() const { return state_; }
+    Policy& policy() { return *policy_; }
+    std::string policy_name() const;
+    ProbeStats probe_stats() const;
+    const RouterConfig& config() const { return cfg_; }
+
+   private:
+    // Order matters: policy_ holds pointers to servers_ and state_.
+    std::vector<ServerInfo> servers_;
+    RouterConfig cfg_;
+    std::shared_ptr<transport::Transport> transport_;
+    ServerState state_;
+    std::unique_ptr<Policy> policy_;
+    bool started_ = false;
+  };
+
+}

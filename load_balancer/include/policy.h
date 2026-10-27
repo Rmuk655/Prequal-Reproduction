@@ -1,0 +1,74 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "probe_manager.h"
+#include "probe_pool.h"
+#include "server_state.h"
+#include "transport.h"
+
+/*
+ * Interface every replica-selection rule implements, plus the factory that
+ * builds one by name. Concrete classes are declared in policies.h.
+ *
+ * Contract:
+ *  - select() returns a server index in [0, servers.size()), or -1 if there is
+ *    nothing to pick (only when there are zero servers, since unhealthy-server
+ *    filtering is fail-open; see healthy_indices()).
+ *  - select() must be safe to call concurrently and must never block on the
+ *    network.
+ *  - on_send/on_complete are called by the Router after it has updated the
+ *    shared ServerState, so policies may read ServerState there.
+ *
+ * Usage Example
+ *
+ * #include "policy.h"
+ *
+ * lb::PolicyDeps deps;
+ * deps.servers = &servers;
+ * deps.state = &state;
+ * deps.transport = transport;           // only prequal uses it
+ * auto p = lb::make_policy("ll_po2c", deps);
+ * p->start();
+ * int s = p->select();
+ */
+
+namespace lb {
+
+  class Policy {
+   public:
+    virtual ~Policy() = default;
+
+    virtual int select() = 0;   // server index, -1 if none
+    virtual void on_send(int server) { (void)server; }
+    virtual void on_complete(int server, double latency_us, bool ok) {
+      (void)server; (void)latency_us; (void)ok;
+    }
+    virtual std::string name() const = 0;
+    virtual void start() {}
+    virtual void stop() {}
+    // Probe overhead; zeros for policies that don't probe.
+    virtual ProbeStats probe_stats() const { return {}; }
+  };
+
+  struct PolicyDeps {
+    const std::vector<ServerInfo>* servers = nullptr;   // must outlive the policy
+    ServerState* state = nullptr;                       // must outlive the policy
+    std::shared_ptr<transport::Transport> transport;    // prequal's probe connections
+    PoolParams pool;                                    // prequal; num_servers filled by factory if 0
+    ProbeParams probe;                                  // prequal
+    uint64_t seed = 1;                                  // base seed for policy RNGs
+    bool wrr_dynamic = true;                            // wrr: recompute weights from ServerState
+  };
+
+  // Names: random, round_robin, wrr, least_loaded, ll_po2c, prequal.
+  // Throws std::invalid_argument on an unknown name, or if deps.servers /
+  // deps.state is null (or deps.transport for prequal).
+  std::unique_ptr<Policy> make_policy(const std::string& name, const PolicyDeps& deps);
+
+  // All names make_policy accepts, in the order above (handy for tests/CLI help).
+  std::vector<std::string> policy_names();
+
+}
