@@ -130,7 +130,7 @@ def plot_figure6(manifest, output):
         [t for t, _ in samples], [u for _, u in samples],
         bins=(max(1, math.ceil(trial["phases"][-1]["end_s"])), 60),
         range=((0, trial["phases"][-1]["end_s"]), (0, 420)),
-        cmap="Blues", norm=LogNorm(vmin=1),
+        cmap="Blues", norm=LogNorm(vmin=1), rasterized=True,
     )
     axes[2].set(ylabel="Measured CPU (% allocation)", xlabel="Elapsed time (s)")
     for phase in trial["phases"]:

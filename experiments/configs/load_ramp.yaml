@@ -7,9 +7,9 @@ burst: 1.0
 cost_mean: 2562.5
 cost_sd: 2562.5
 antagonist_on_ms: 26400
-antagonist_off_ms: 20000
+antagonist_off_ms: 40000
 phase_seconds: 30
-warmup_seconds: 5
+warmup_seconds: 10
 calibration_seconds: 20
 pool_size: 4
 seed: 42

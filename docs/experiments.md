@@ -59,11 +59,22 @@ The initial ten-server Figure 6 run, retained in
 `results/figure6-reference-profile`, exhausted capacity for both policies at
 high load. The reference profile provides only 1.525 times nominal capacity
 on average, less than the final offered load of 1.74. The scaled Figure 6
-config therefore uses 20 s mean OFF intervals, retaining the 26.4 s ON mean,
+config therefore uses 40 s mean OFF intervals, retaining the 26.4 s ON mean,
 4:1 burst ratio, work distribution and identical conditions for both policies.
-Its mean available capacity is 2.293 times nominal. This is a documented
+Its mean available capacity is 2.807 times nominal. An intermediate 20 s
+OFF run is retained as `results/figure6-restart`. This is a documented
 single-host profile adjustment, not an exact reproduction of Google's unknown
 antagonist workload.
+
+The final Figure 6 run is in `results/figure6-headroom`. WRR p99 rises from
+402 ms at 93% to 616 ms at 103%, reaches the five-second deadline at 127%,
+and produces 584 errors/s at 174%. Prequal p99 stays between 286 and 414 ms
+across the load ramp. With the reference ten-second measurement warmup,
+Prequal has zero errors through 157% and two deadline misses at 174%
+(0.1/s), not literally zero errors everywhere. Raw timelines also retain
+handoff transients: the final WRR phase leaves roughly 1480 requests queued
+on one constrained backend; draining this old work takes about 22 seconds.
+The continuous experiment deliberately does not reset those queues.
 
 Allocation and burst are physical CPU-seconds per wall second for the whole
 backend, not per worker. Work threads share that budget. During independently
