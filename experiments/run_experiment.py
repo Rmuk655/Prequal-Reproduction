@@ -280,6 +280,10 @@ def run(args):
     manifest_path = output / "manifest.json"
     manifest = {
         "figure": args.figure,
+        "source_commit": subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
+        ).strip(),
+        "source_dirty": subprocess.run(["git", "diff", "--quiet"], cwd=ROOT).returncode != 0,
         "settings": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
         "topology": topology,
         "deadline_us": 5_000_000, "trials": [], "status": "calibrating",

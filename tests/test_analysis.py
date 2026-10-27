@@ -1,5 +1,7 @@
 import importlib.util
+import csv
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -35,6 +37,39 @@ class AnalysisTests(unittest.TestCase):
     def test_empty_measurement_is_an_error(self):
         with self.assertRaises(ValueError):
             analysis.aggregate([], 1)
+
+    def test_phase_uses_dispatch_policy_not_reply_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "client-0.csv"
+            with path.open("w") as stream:
+                writer = csv.DictWriter(
+                    stream, fieldnames=["scheduled_us", "policy", "status", "latency_us"]
+                )
+                writer.writeheader()
+                writer.writerows([
+                    {"scheduled_us": 100000, "policy": "wrr", "status": 0, "latency_us": 10},
+                    {"scheduled_us": 750000, "policy": "wrr", "status": 0, "latency_us": 2000000},
+                    {"scheduled_us": 1750000, "policy": "prequal", "status": 0, "latency_us": 20},
+                ])
+            rows = analysis.summarize_trial({
+                "path": directory, "warmup_s": .5, "repeat": 0,
+                "phases": [
+                    {"start_s": 0, "end_s": 1, "policy": "wrr", "load": 1.03},
+                    {"start_s": 1, "end_s": 2, "policy": "prequal", "load": 1.03},
+                ],
+            }, 5000000)
+            self.assertEqual([row["requests"] for row in rows], [1, 1])
+            self.assertEqual(rows[0]["p99_us"], 2000000)
+            self.assertEqual(rows[1]["p99_us"], 20)
+
+    def test_cpu_uses_cumulative_differences_and_shared_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "server-0.csv"
+            path.write_text("elapsed_us,cpu_us\n250000,20000\n500000,70000\n")
+            samples = analysis.cpu_samples({
+                "path": directory, "start_us": 1000000, "server_starts_us": [750000],
+            }, .25)
+            self.assertEqual(samples, [(.25, 80)])
 
 
 if __name__ == "__main__":
