@@ -22,3 +22,5 @@ results/smoke-*/
 results/figure6/
 results/figure6-reference-profile/
 results/figure6-restart/
+results/figure7-sweep/cells/
+results/figure7-sweep/calibrations/

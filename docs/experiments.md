@@ -237,6 +237,40 @@ reused only within identical server/client counts, worker counts, allocation,
 burst, work distribution, calibration load, and server history settings.
 No fake network/probe delay is added.
 
+### Completed staged sweep
+
+`results/figure7-sweep` retains the checkpoint, screening table and two held-out
+panels. The run finished in 5.22 hours: 618 screening trials and 108 confirmation
+trials, with no failed experiment processes. Requests still experienced real
+timeouts; successful trial execution does not mean every request succeeded.
+
+The fresh-seed results did not establish the paper's ranking. Profile 1 used
+40 clients, ten workers, six probes/query, Q_RIF=.25 and a 16x antagonist with
+8 s mean ON / 2 s mean OFF. Every policy's mean p99 reached the five-second
+deadline at both loads. Profile 2 used 20 clients, ten workers, three
+probes/query, Q_RIF=.5 and an 8x antagonist with the same episode means:
+
+| Policy | Mean p99 at 70% (ms) | Mean p99 at 90% (ms) |
+|---|---:|---:|
+| LL | 2005 | 3691 |
+| LL-Po2C | 3190 | 5000 |
+| YARP-Po2C | 3497 | 5000 |
+| Linear | 1972 | 4088 |
+| C3 | 1920 | 4285 |
+| Prequal | 2009 | 3982 |
+
+These are means of three per-repeat quantiles, not pooled quantiles. Profile 2
+Prequal had no measured failures at 70% and 47 at 90%; LL had none at either
+load. The short screening objective can favor ties at the timeout ceiling, so
+the selected profiles are not demonstrated improvements over the earlier
+2 s ON / 8 s OFF calibrated run. Long antagonist episodes also make short
+screening windows unreliable. Preserve these unsuccessful confirmations
+rather than presenting their selected training ratios as a reproduction.
+
+YARP in this sweep still used the literal 500 ms polling interval. The next
+comparison must match its estimated probe budget to Prequal's at our fleet
+size, while retaining the fixed-interval results as a labelled baseline.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
