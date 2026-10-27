@@ -52,7 +52,7 @@ namespace lb {
     virtual std::string name() const = 0;
     virtual void start() {}
     virtual void stop() {}
-    // Background RPC overhead (probe or telemetry); zero for non-polling policies.
+    // PROBE-frame overhead only; telemetry is a separate measurement.
     virtual ProbeStats probe_stats() const { return {}; }
   };
 

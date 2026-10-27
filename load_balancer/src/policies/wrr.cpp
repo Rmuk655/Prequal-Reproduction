@@ -35,7 +35,7 @@ namespace lb {
   WrrPolicy::~WrrPolicy() { stop(); }
   void WrrPolicy::start() { if (dynamic_ && weight_mode_ == "cpu") poller_->start(); }
   void WrrPolicy::stop() { poller_->stop(); }
-  ProbeStats WrrPolicy::probe_stats() const { return poller_->stats(); }
+  ProbeStats WrrPolicy::telemetry_stats() const { return poller_->stats(); }
 
   void WrrPolicy::on_telemetry(int server, const wire::TelemetryResp& value,
                               clock_utils::TimePoint now) {

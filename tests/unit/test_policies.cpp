@@ -358,11 +358,15 @@ TEST(wrr_does_not_accept_probe_reply_as_telemetry) {
   lb::WrrPolicy p(fx.deps);
   p.start();
   const auto deadline = clock_utils::now() + std::chrono::seconds(2);
-  while (p.probe_stats().failed == 0 && clock_utils::now() < deadline)
+  while (p.telemetry_stats().failed == 0 && clock_utils::now() < deadline)
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   p.stop();
-  CHECK(p.probe_stats().failed > 0);
+  CHECK(p.telemetry_stats().sent > 0);
+  CHECK(p.telemetry_stats().failed > 0);
+  CHECK_EQ(p.telemetry_stats().received, 0u);
+  CHECK_EQ(p.probe_stats().sent, 0u);
   CHECK_EQ(p.probe_stats().received, 0u);
+  CHECK_EQ(p.probe_stats().failed, 0u);
   p.recompute_weights();
   CHECK_EQ(p.weights()[0], 1.0);
 }

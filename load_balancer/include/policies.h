@@ -78,7 +78,8 @@ namespace lb {
                       clock_utils::TimePoint now = clock_utils::now());
     void start() override;
     void stop() override;
-    ProbeStats probe_stats() const override;
+    // Telemetry requests are not PROBE frames and must not enter probes/query.
+    ProbeStats telemetry_stats() const;
 
    private:
     void recompute_locked(clock_utils::TimePoint now);
