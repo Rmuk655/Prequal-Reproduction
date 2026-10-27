@@ -16,3 +16,9 @@ __pycache__/
 results/**/client-*.csv
 results/**/server-*.csv
 results/**/*.log
+
+# Scratch and interrupted runs remain available locally for investigation.
+results/smoke-*/
+results/figure6/
+results/figure6-reference-profile/
+results/figure6-restart/

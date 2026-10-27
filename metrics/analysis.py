@@ -118,7 +118,8 @@ def plot_figure6(manifest, output):
         times.append(second + .5)
         points.append(aggregate(rows, 1, manifest["deadline_us"]))
     for name in QUANTILES:
-        axes[0].plot(times, [p[name + "_us"] / 1000 for p in points], label=name, linewidth=1)
+        label = "p99.9" if name == "p999" else name
+        axes[0].plot(times, [p[name + "_us"] / 1000 for p in points], label=label, linewidth=1)
     axes[0].set(yscale="log", ylim=(1, 5000), ylabel="Latency (ms)")
     axes[0].legend(ncol=4, loc="upper left")
     axes[1].plot(times, [p["errors_per_s"] for p in points], color="firebrick", linewidth=1)

@@ -115,6 +115,32 @@ value above the display ceiling is labelled with its value, not `TO`.
 Repeats, when requested, retain separate summary rows and plot mean per-repeat
 quantiles rather than pooling away variability.
 
+The measured Figure 7 run is in `results/figure7`. All 18 trials completed
+without request failures. These are one-repeat results, not confidence bounds:
+
+| Policy | p90 / p99 at 70% (ms) | p90 / p99 at 90% (ms) |
+|---|---:|---:|
+| Random | 152.8 / 312.9 | 177.2 / 367.0 |
+| RR | 145.4 / 304.7 | 159.8 / 324.2 |
+| WRR | 148.3 / 304.0 | 162.2 / 321.3 |
+| LL | 113.7 / 286.4 | 109.2 / 286.8 |
+| LL-Po2C | 118.2 / 288.2 | 123.8 / 293.5 |
+| YARP-Po2C | 135.0 / 324.2 | 167.6 / 413.9 |
+| Linear | 84.8 / 250.7 | 87.3 / 272.6 |
+| C3 | 85.4 / 252.0 | 85.2 / 256.5 |
+| Prequal | 89.5 / 262.8 | 86.4 / 258.3 |
+
+C3 and Prequal remain near the best observed tails, but this is not an exact
+reproduction of the paper's ranking. Linear wins at 70%, and YARP-Po2C is
+slower than LL-Po2C here. The smaller fleet, scaled pool, modeled interference,
+and shared host differ from the paper. Do not infer the paper's claimed
+3-8% Prequal advantage from these single-repeat results.
+
+The raw timing distinction also matters for C3: its inverse-service estimate
+uses server service elapsed time, excluding queueing, as in LoadBalancerLab.
+Its response EWMA uses client RPC time. Prequal's probe latency remains server
+application elapsed time including queueing; the three values are not swapped.
+
 All failed requests, including timeouts and dispatch drops, count in errors.
 Displayed tail distributions assign failed observations the five-second
 deadline penalty, rather than silently computing success-only percentiles.
