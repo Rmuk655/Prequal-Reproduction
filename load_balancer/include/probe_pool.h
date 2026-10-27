@@ -30,7 +30,7 @@
  * A fractional budget is randomly rounded to floor/ceil per probe on add(),
  * preserving the expectation.
  *
- * On each selection the RIF of *every* probe for the chosen server is
+ * On each committed send the RIF of *every* probe for the chosen server is
  * incremented by 1 (the client just added a query there); latency is left
  * unchanged, as in the paper. Bumping only the chosen entry would let an older
  * duplicate probe for the same server (common when m >= n and reuse is
@@ -40,7 +40,14 @@
  * ineligible probes are ignored, not consumed, so HCL picks the best eligible
  * probe and RIF++ / uses++ land on the server that really gets the query.
  *
- * Thread safety: all methods lock an internal mutex.
+ * The HCL threshold comes from raw response history (last 4096 responses,
+ * at most one second old), not retained pool entries. Eviction, query reuse,
+ * and health filtering must not bias the measured load distribution.
+ *
+ * Thread safety: all methods lock an internal mutex. Deferred select() is a
+ * read-only recommendation, not a reservation. on_send(server) consumes the
+ * best entry currently available for that actual server. If another sender
+ * consumed it already, use another entry or just bump remaining cached RIFs.
  *
  * Usage Example
  *
@@ -92,9 +99,15 @@ namespace lb {
     // `eligible` (all, if empty), then: uses++ on the chosen probe (removed once
     // uses >= its budget) and rif++ on every probe for that server. Returns the
     // server, or nullopt if fewer than min_select_size eligible probes remain.
-    // Ineligible probes are left untouched.
+    // Ineligible probes are left untouched. With defer=true only expiry occurs;
+    // call on_send(actual_server) once the query really enters the send queue.
     std::optional<int> select(clock_utils::TimePoint now = clock_utils::now(),
-                              const Eligible& eligible = {});
+                              const Eligible& eligible = {}, bool defer = false);
+
+    // Deferred selection has no accounting side effects. At actual dispatch,
+    // consume one current best entry for this server, and bump all its RIFs.
+    // No pending slot/reservation: concurrent or abandoned selects are safe.
+    void on_send(int server, clock_utils::TimePoint now = clock_utils::now());
 
     // Expires stale probes, then removes floor/ceil(r_remove) probes using a
     // fractional accumulator (r_remove = 0.25 removes one every 4th call),
@@ -122,12 +135,15 @@ namespace lb {
     size_t expire_locked(clock_utils::TimePoint now);
     std::vector<Probe> probes_locked() const;
     int draw_budget_locked();
+    uint32_t threshold_locked(clock_utils::TimePoint now);
+    void consume_locked(int server, std::optional<size_t> index);
 
     mutable std::mutex mu_;
     PoolParams params_;
     double b_reuse_;
     std::mt19937_64 rng_;
     std::vector<Entry> entries_;   // insertion order; "oldest" always means smallest `received`
+    std::vector<Probe> history_;   // raw responses, never locally RIF-bumped; <=4096, <=1s
     double remove_acc_ = 0.0;
     bool remove_oldest_next_ = true;
   };

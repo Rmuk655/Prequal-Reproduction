@@ -20,6 +20,7 @@
 #include "server_state.h"
 #include "test_harness.h"
 #include "transport.h"
+#include "support/fake_backend.h"
 
 namespace {
 
@@ -232,11 +233,43 @@ TEST(wrr_dynamic_without_data_uses_static_weights) {
   CHECK(c[1] > 180 && c[1] < 220);
 }
 
+TEST(wrr_cpu_mode_ignores_client_latency_proxy) {
+  Fixture fx(2);
+  fx.complete(0, 100, true, 20);
+  fx.complete(1, 1000, true, 20);
+  lb::WrrPolicy p(fx.deps);
+  p.recompute_weights();
+  CHECK(p.weights() == (std::vector<double>{1, 1}));
+}
+
+TEST(wrr_latency_mode_preserves_previous_windowed_feedback) {
+  Fixture fx(2);
+  fx.deps.wrr_weight_mode = "latency";
+  fx.complete(0, 100, true, 20);
+  fx.complete(1, 1000, true, 20);
+  lb::WrrPolicy p(fx.deps);
+  p.recompute_weights();
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 10.0, 1e-9);
+  for (int i = 0; i < 20; ++i) {
+    fx.complete(0, 100, true);
+    fx.complete(1, 1000, i % 2 == 0);
+  }
+  p.recompute_weights();
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 20.0, 1e-9);
+  p.recompute_weights(); // no data: recovery from 0.5 toward 1
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 10.0 / 0.75, 1e-9);
+  p.start();
+  p.stop();
+  CHECK_EQ(p.probe_stats().sent, 0u);
+}
+
 TEST(wrr_dynamic_favours_fast_servers) {
   Fixture fx(2, {1, 1}, true);
-  fx.complete(0, 100.0, true, 20);    // fast
-  fx.complete(1, 1000.0, true, 20);   // 10x slower
   lb::WrrPolicy p(fx.deps);
+  p.on_telemetry(0, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(0, {100, 10000, 1000001, 0, 1000000});
+  p.on_telemetry(1, {100, 100000, 1000001, 0, 1000000});
   p.recompute_weights();
   std::vector<double> w = p.weights();
   REQUIRE(w.size() == 2u);
@@ -249,14 +282,11 @@ TEST(wrr_dynamic_favours_fast_servers) {
 
 TEST(wrr_dynamic_penalises_errors) {
   Fixture fx(2, {1, 1}, true);
-  // Same latency, but server 1 fails half its queries (alternating so it
-  // never trips the consecutive-error health check).
-  for (int i = 0; i < 20; ++i) {
-    fx.complete(0, 500.0, true);
-    fx.complete(1, 500.0, i % 2 == 0);
-  }
-  CHECK(fx.state.is_healthy(1));
   lb::WrrPolicy p(fx.deps);
+  p.on_telemetry(0, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(0, {100, 500000, 1000001, 0, 1000000});
+  p.on_telemetry(1, {50, 500000, 1000001, 0, 1000000});
   p.recompute_weights();
   std::vector<double> w = p.weights();
   REQUIRE(w.size() == 2u);
@@ -265,15 +295,15 @@ TEST(wrr_dynamic_penalises_errors) {
 }
 
 TEST(wrr_dynamic_recomputes_inside_select) {
-  // The production path: weights refresh lazily in select() once the interval
-  // has passed, with no explicit recompute_weights() call.
   Fixture fx(2, {1, 1}, true);
   lb::WrrPolicy p(fx.deps, std::chrono::milliseconds(1));
   std::vector<int> before = fx.counts(p, 200);   // no data yet: static 1:1
   REQUIRE(before.size() == 2u);
   CHECK_EQ(before[0], 100);
-  fx.complete(0, 100.0, true, 20);    // fast
-  fx.complete(1, 1000.0, true, 20);   // 10x slower
+  p.on_telemetry(0, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(0, {100, 10000, 1000001, 0, 1000000});
+  p.on_telemetry(1, {100, 100000, 1000001, 0, 1000000});
   std::this_thread::sleep_for(std::chrono::milliseconds(5));
   std::vector<int> after = fx.counts(p, 1100);
   REQUIRE(after.size() == 2u);
@@ -281,26 +311,34 @@ TEST(wrr_dynamic_recomputes_inside_select) {
   CHECK_NEAR(p.weights()[0] / p.weights()[1], 10.0, 0.5);
 }
 
-TEST(wrr_dynamic_reacts_to_late_errors) {
-  // Regression: lifetime success counters made a server that starts failing
-  // after a long good run keep almost all of its weight.
+TEST(wrr_telemetry_allocation_resets_and_staleness) {
   Fixture fx(2, {1, 1}, true);
   lb::WrrPolicy p(fx.deps);
-  fx.complete(0, 500.0, true, 5000);
-  fx.complete(1, 500.0, true, 5000);
+  const auto now = clock_utils::now();
+  p.on_telemetry(0, {0, 0, 1, 0, 500000}, now);
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000}, now);
+  p.on_telemetry(0, {100, 500000, 1000001, 0, 500000}, now);
+  p.on_telemetry(1, {100, 500000, 1000001, 0, 1000000}, now);
+  p.recompute_weights(now);
+  CHECK_NEAR(p.weights()[1] / p.weights()[0], 2.0, 1e-9);
+  p.recompute_weights(now + std::chrono::seconds(3));
+  CHECK(p.weights() == (std::vector<double>{1, 1}));
+  // Counter regression is a new baseline, never an unsigned delta.
+  p.on_telemetry(0, {1, 1, 2, 0, 1000000}, now);
+  p.on_telemetry(1, {1, 1, 2, 0, 0}, now);
+  p.recompute_weights(now);
+  CHECK(p.weights() == (std::vector<double>{1, 1}));
+}
+
+TEST(wrr_zero_successful_qps_is_not_missing_telemetry) {
+  Fixture fx(2);
+  lb::WrrPolicy p(fx.deps);
+  p.on_telemetry(0, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000});
+  p.on_telemetry(0, {100, 100000, 1000001, 0, 1000000});
+  p.on_telemetry(1, {0, 100000, 1000001, 0, 1000000});
   p.recompute_weights();
-  CHECK_NEAR(p.weights()[0] / p.weights()[1], 1.0, 1e-9);
-  // Server 1 now fails 1 in 2 (never 3 in a row: stays "healthy").
-  for (int i = 0; i < 100; ++i) {
-    fx.complete(0, 500.0, true);
-    fx.complete(1, 500.0, i % 2 == 0);
-  }
-  CHECK(fx.state.is_healthy(1));
-  p.recompute_weights();
-  CHECK_NEAR(p.weights()[1] / p.weights()[0], 0.5, 0.05);   // lifetime ratio would be ~0.99
-  // A window without completions drifts back towards healthy (no starvation).
-  p.recompute_weights();
-  CHECK(p.weights()[1] / p.weights()[0] > 0.7);
+  CHECK(p.weights()[1] < p.weights()[0] * 0.001);
 }
 
 TEST(wrr_static_mode_ignores_state) {
@@ -310,6 +348,23 @@ TEST(wrr_static_mode_ignores_state) {
   lb::WrrPolicy p(fx.deps);
   p.recompute_weights();
   CHECK(p.weights() == (std::vector<double>{1, 3}));
+}
+
+TEST(wrr_does_not_accept_probe_reply_as_telemetry) {
+  test_support::FakeBackend backend;
+  REQUIRE(backend.start());
+  Fixture fx(1);
+  fx.servers[0].endpoint = backend.endpoint();
+  lb::WrrPolicy p(fx.deps);
+  p.start();
+  const auto deadline = clock_utils::now() + std::chrono::seconds(2);
+  while (p.probe_stats().failed == 0 && clock_utils::now() < deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  p.stop();
+  CHECK(p.probe_stats().failed > 0);
+  CHECK_EQ(p.probe_stats().received, 0u);
+  p.recompute_weights();
+  CHECK_EQ(p.weights()[0], 1.0);
 }
 
 // ---------------------------------------------------------------- least loaded

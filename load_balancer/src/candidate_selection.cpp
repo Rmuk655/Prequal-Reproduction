@@ -24,7 +24,7 @@ namespace lb {
 
   bool is_hot(const Probe& p, uint32_t threshold, double q_rif) {
     if (!(q_rif < 1.0)) return false;   // q >= 1 (or NaN): infinite RIF limit
-    return p.rif >= threshold;
+    return q_rif <= 0.0 || p.rif > threshold;
   }
 
   uint64_t derive_seed(uint64_t seed, uint64_t stream) {
@@ -80,19 +80,21 @@ namespace lb {
 
   }
 
-  std::optional<size_t> hcl_select(const std::vector<Probe>& probes, double q_rif) {
+  std::optional<size_t> hcl_select(const std::vector<Probe>& probes, double q_rif,
+                                  std::optional<uint32_t> limit) {
     if (probes.empty()) return std::nullopt;
-    const uint32_t threshold = rif_quantile(probes, q_rif);
+    const uint32_t threshold = limit.value_or(rif_quantile(probes, q_rif));
     auto cold = [threshold, q_rif](const Probe& p) { return !is_hot(p, threshold, q_rif); };
 
     if (auto i = arg_best(probes, cold, better_cold)) return i;
-    // All hot (e.g. q_rif = 0, or every probe tied at the threshold): lowest RIF.
+    // All hot (e.g. q_rif = 0, or all entries exceed history): lowest RIF.
     return arg_best(probes, [](const Probe&) { return true; }, better_hot);
   }
 
-  std::optional<size_t> hcl_worst(const std::vector<Probe>& probes, double q_rif) {
+  std::optional<size_t> hcl_worst(const std::vector<Probe>& probes, double q_rif,
+                                 std::optional<uint32_t> limit) {
     if (probes.empty()) return std::nullopt;
-    const uint32_t threshold = rif_quantile(probes, q_rif);
+    const uint32_t threshold = limit.value_or(rif_quantile(probes, q_rif));
     auto hot = [threshold, q_rif](const Probe& p) { return is_hot(p, threshold, q_rif); };
 
     if (auto i = arg_best(probes, hot, worse_hot)) return i;

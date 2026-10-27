@@ -52,7 +52,7 @@ namespace lb {
     virtual std::string name() const = 0;
     virtual void start() {}
     virtual void stop() {}
-    // Probe overhead; zeros for policies that don't probe.
+    // Background RPC overhead (probe or telemetry); zero for non-polling policies.
     virtual ProbeStats probe_stats() const { return {}; }
   };
 
@@ -63,7 +63,8 @@ namespace lb {
     PoolParams pool;                                    // prequal; num_servers filled by factory if 0
     ProbeParams probe;                                  // prequal
     uint64_t seed = 1;                                  // base seed for policy RNGs
-    bool wrr_dynamic = true;                            // wrr: recompute weights from ServerState
+    bool wrr_dynamic = true;
+    std::string wrr_weight_mode = "cpu";                 // cpu telemetry or legacy latency proxy
   };
 
   // Names: random, round_robin, wrr, least_loaded, ll_po2c, prequal.

@@ -92,11 +92,49 @@ TEST(select_empty_returns_nullopt) {
   CHECK(!pool.select(at(0)).has_value());
 }
 
+TEST(history_is_independent_of_surviving_pool_and_expires) {
+  auto params = unlimited_params(2);
+  params.q_rif = 0.5;
+  params.max_age = std::chrono::seconds(5);
+  lb::ProbePool low(params), high(params);
+  for (int i = 0; i < 20; ++i) {
+    low.add(P(2, 0, 100, i));
+    high.add(P(2, 100, 100, i));
+  }
+  for (auto* pool : {&low, &high}) {
+    pool->add(P(0, 1, 900, 30));
+    pool->add(P(1, 9, 100, 31));
+  }
+  CHECK_EQ(*low.select(at(40), {}, true), 0);
+  CHECK_EQ(*high.select(at(40), {}, true), 1);
+  CHECK_EQ(*high.select(at(1100), {}, true), 0); // stale history cannot keep high limit
+}
+
+TEST(deferred_selection_accounts_only_actual_chosen_server) {
+  auto params = unlimited_params();
+  params.q_rif = 1;
+  lb::ProbePool pool(params);
+  pool.add(P(0, 0, 10, 0));
+  pool.add(P(1, 0, 50, 1));
+  pool.add(P(1, 0, 60, 2));
+  for (int i = 0; i < 20; ++i) CHECK_EQ(*pool.select(at(3), {}, true), 0);
+  for (const auto& probe : pool.snapshot()) CHECK_EQ(probe.uses, 0);
+  // Actual send can be a random fallback, not the candidate returned above.
+  pool.on_send(1, at(3));
+  int uses = 0;
+  for (const auto& probe : pool.snapshot()) {
+    CHECK_EQ(probe.rif, probe.server == 1 ? 1u : 0u);
+    if (probe.server == 0) CHECK_EQ(probe.uses, 0);
+    uses += probe.uses;
+  }
+  CHECK_EQ(uses, 1);
+}
+
 TEST(select_applies_hcl) {
   lb::PoolParams p = unlimited_params();
   p.q_rif = 0.75;
   lb::ProbePool pool(p);
-  // Sorted RIFs {1,2,3,10}; threshold 3 (hot: rif >= 3) -> cold servers 0 and 1; 1 is faster.
+  // Sorted history {1,2,3,10}; threshold 3 -> server 3 is hot; 1 is fastest cold.
   pool.add(P(0, 1, 500, 0));
   pool.add(P(1, 2, 100, 1));
   pool.add(P(2, 3, 300, 2));
@@ -197,7 +235,7 @@ TEST(remove_per_query_alternates_oldest_then_worst) {
   CHECK_EQ(snap.size(), 3u);
   CHECK(!has_server(snap, 1));
 
-  // 2nd removal: HCL-worst. RIFs {9,1,2}, threshold 2 -> hot = {9, 2}; highest RIF is server 2.
+  // 2nd removal: HCL-worst. Historical threshold 1 -> highest hot RIF is server 2.
   CHECK_EQ(pool.remove_per_query(at(10)), 1u);
   snap = pool.snapshot();
   CHECK_EQ(snap.size(), 2u);

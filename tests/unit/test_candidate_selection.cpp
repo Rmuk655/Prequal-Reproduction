@@ -45,17 +45,16 @@ TEST(hcl_select_empty_and_single) {
 }
 
 TEST(hcl_select_prefers_cold_low_latency) {
-  // Sorted RIFs {1,2,3,10}; q=0.75 -> rank 3 -> threshold 3; hot = rif >= 3.
-  // Cold: indices 0,1. Index 3 has the best latency but is hot.
+  // Sorted RIFs {1,2,3,10}; q=0.75 -> threshold 3; only RIF 10 is hot.
   std::vector<lb::Probe> ps = {P(0, 1, 500), P(1, 2, 100), P(2, 3, 300), P(3, 10, 50)};
   auto i = lb::hcl_select(ps, 0.75);
   REQUIRE(i.has_value());
   CHECK_EQ(*i, 1u);
 
-  // q=0.5 -> threshold 2 -> only rif 1 is cold.
+  // q=0.5 -> threshold 2 -> RIFs 1 and 2 are cold.
   i = lb::hcl_select(ps, 0.5);
   REQUIRE(i.has_value());
-  CHECK_EQ(*i, 0u);
+  CHECK_EQ(*i, 1u);
 
   // q=1: nothing is hot -> pure latency.
   i = lb::hcl_select(ps, 1.0);
@@ -70,36 +69,32 @@ TEST(hcl_select_prefers_cold_low_latency) {
 
 TEST(hcl_select_default_quantile) {
   // 10 probes, q=0.84 -> rank ceil(8.4)=9 -> 9th smallest RIF.
-  // RIFs 0..9 -> threshold 8; hot = {8, 9}.
+  // RIFs 0..9 -> threshold 8; hot = {9}.
   std::vector<lb::Probe> ps;
   for (int s = 0; s < 10; ++s) ps.push_back(P(s, static_cast<uint32_t>(s), 1000.0 - s * 50));
   auto i = lb::hcl_select(ps, 0.84);
   REQUIRE(i.has_value());
-  CHECK_EQ(ps[*i].rif, 7u);   // lowest latency among cold (rif 8, 9 were faster but hot)
+  CHECK_EQ(ps[*i].rif, 8u);
 }
 
-TEST(small_pool_max_rif_is_hot_below_q1) {
-  // Regression: with nearest rank, ceil(0.84 * N) == N for N <= 6, so the
-  // threshold is the max RIF. The max must still be hot (paper §5.3: for any
-  // Q_RIF < 1 "any replica tied for the max is considered hot"), otherwise RIF
-  // control silently switches off in small pools.
+TEST(hcl_strict_historical_threshold_and_limits) {
   std::vector<lb::Probe> ps = {P(0, 1, 900), P(1, 1, 800), P(2, 9, 100)};
   uint32_t th = lb::rif_quantile(ps, 0.84);
   CHECK_EQ(th, 9u);
-  CHECK(lb::is_hot(ps[2], th, 0.84));
+  CHECK(!lb::is_hot(ps[2], th, 0.84));
   CHECK(!lb::is_hot(ps[0], th, 0.84));
-  auto i = lb::hcl_select(ps, 0.84);
+  auto i = lb::hcl_select(ps, 0.84, 1);
   REQUIRE(i.has_value());
   CHECK_EQ(*i, 1u);                   // fastest cold probe, not the fast hot one
-  auto w = lb::hcl_worst(ps, 0.84);
+  auto w = lb::hcl_worst(ps, 0.84, 1);
   REQUIRE(w.has_value());
   CHECK_EQ(*w, 2u);                   // remove-worst targets the high-RIF probe
 
-  // Q_RIF = 0.999: ties at the max are hot too.
+  // Without a historical limit the helper uses the supplied responses.
   ps = {P(0, 2, 900), P(1, 5, 100), P(2, 5, 50), P(3, 1, 700)};
   i = lb::hcl_select(ps, 0.999);
   REQUIRE(i.has_value());
-  CHECK_EQ(*i, 3u);
+  CHECK_EQ(*i, 2u);
 
   // Q_RIF = 1: infinite limit, nothing hot -> pure latency.
   i = lb::hcl_select(ps, 1.0);
@@ -107,7 +102,7 @@ TEST(small_pool_max_rif_is_hot_below_q1) {
   CHECK_EQ(*i, 2u);
   for (const auto& p : ps) CHECK(!lb::is_hot(p, lb::rif_quantile(ps, 1.0), 1.0));
 
-  // Every probe tied: all hot -> lowest RIF, then lowest latency.
+  // Every probe tied: all cold -> lowest latency.
   ps = {P(0, 3, 300), P(1, 3, 100), P(2, 3, 200)};
   i = lb::hcl_select(ps, 0.84);
   REQUIRE(i.has_value());

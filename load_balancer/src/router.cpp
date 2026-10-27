@@ -89,6 +89,9 @@ namespace lb {
     rc.unhealthy_after = static_cast<int>(unhealthy_after);
     rc.cooldown = ms(cooldown_ms);
     rc.wrr_dynamic = cfg.get_bool("wrr_dynamic", rc.wrr_dynamic);
+    rc.wrr_weight_mode = cfg.get_string("wrr_weight_mode", rc.wrr_weight_mode);
+    require(rc.wrr_weight_mode == "cpu" || rc.wrr_weight_mode == "latency",
+            "wrr_weight_mode must be cpu or latency");
     return rc;
   }
 
@@ -113,6 +116,7 @@ namespace lb {
     deps.probe = cfg_.probe;
     deps.seed = cfg_.seed;
     deps.wrr_dynamic = cfg_.wrr_dynamic;
+    deps.wrr_weight_mode = cfg_.wrr_weight_mode;
     return make_policy(name, deps);
   }
 

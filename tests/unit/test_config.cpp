@@ -262,6 +262,16 @@ TEST(router_from_config_bad_number_throws) {
   CHECK_THROWS(lb::from_config(cfg));
 }
 
+TEST(router_wrr_weight_mode) {
+  config::Config cfg;
+  cfg.set("wrr_weight_mode", "latency");
+  CHECK_EQ(lb::from_config(cfg).wrr_weight_mode, std::string("latency"));
+  cfg.set("wrr_weight_mode", "cpu");
+  CHECK_EQ(lb::from_config(cfg).wrr_weight_mode, std::string("cpu"));
+  cfg.set("wrr_weight_mode", "other");
+  CHECK_THROWS(lb::from_config(cfg));
+}
+
 TEST(get_double_rejects_non_finite) {
   config::Config cfg;
   cfg.set("a", "inf");

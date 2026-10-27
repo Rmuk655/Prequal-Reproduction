@@ -36,9 +36,6 @@ namespace lb {
   ProbeStats PrequalPolicy::probe_stats() const { return manager_->stats(); }
 
   int PrequalPolicy::select() {
-    // 1. Schedule this query's probes; returns immediately (async mode).
-    manager_->on_query();
-
     auto now = clock_utils::now();
     const int n = static_cast<int>(servers_->size());
     int chosen = -1;
@@ -48,14 +45,11 @@ namespace lb {
     std::vector<char> eligible(static_cast<size_t>(n), 0);
     for (int i : healthy) eligible[static_cast<size_t>(i)] = 1;
 
-    // 2. HCL pick from the pool, restricted to healthy servers. A probe-healthy
-    //    server can still be failing queries (a fast-failing sinkhole reports
-    //    low RIF/latency), so its probes are skipped - not consumed - and the
-    //    best probe of a healthy server wins; RIF++ then lands on the server
-    //    that actually receives this query.
+    // A recommendation may be dropped by the caller's outstanding-request
+    // cap. Do not spend reuse or probe/removal budgets until on_send().
     std::optional<int> s = pool_.select(now, [&eligible, n](int server) {
       return server >= 0 && server < n && eligible[static_cast<size_t>(server)];
-    });
+    }, true);
     if (s) chosen = *s;
 
     if (chosen < 0) {
@@ -66,9 +60,14 @@ namespace lb {
       if (chosen >= 0) fallbacks_.fetch_add(1, std::memory_order_relaxed);
     }
 
-    // 3. Per-query removal keeps the pool fresh (paper's r_remove).
-    pool_.remove_per_query(now);
     return chosen;
+  }
+
+  void PrequalPolicy::on_send(int server) {
+    // Account the actual destination, including a random fallback.
+    pool_.on_send(server);
+    manager_->on_query();
+    pool_.remove_per_query();
   }
 
 }

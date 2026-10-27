@@ -1,0 +1,40 @@
+#pragma once
+#include <atomic>
+#include <condition_variable>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <vector>
+
+#include "probe_manager.h"
+#include "wire.h"
+
+namespace lb {
+
+  // Independent persistent RPCs, all servers every 500ms. Each server gets a
+  // 50ms total I/O deadline; route() only reads the policy's cached results.
+  class PolicyPoller {
+   public:
+    using Callback = std::function<void(int, const wire::Frame*)>;
+    PolicyPoller(const std::vector<ServerInfo>& servers,
+                 std::shared_ptr<transport::Transport> transport,
+                 bool telemetry, Callback callback);
+    ~PolicyPoller();
+    void start();
+    void stop();
+    ProbeStats stats() const;
+
+   private:
+    void run();
+    const std::vector<ServerInfo>& servers_;
+    std::shared_ptr<transport::Transport> transport_;
+    bool telemetry_;
+    Callback callback_;
+    std::atomic<bool> stopping_{true};
+    std::atomic<uint64_t> sent_{0}, received_{0}, failed_{0};
+    std::thread thread_;
+    std::mutex mu_;
+    std::condition_variable cv_;
+  };
+}

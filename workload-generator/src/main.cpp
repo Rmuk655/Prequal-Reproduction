@@ -60,7 +60,8 @@ namespace {
       "  --ewma-alpha X         latency EWMA weight (default 0.2)\n"
       "  --unhealthy-after N    consecutive errors before a server is skipped (default 3)\n"
       "  --cooldown-ms N        time before an unhealthy server is retried (default 1000)\n"
-      "  --wrr-dynamic BOOL     recompute wrr weights from observed latency (default true)\n"
+      "  --wrr-dynamic BOOL     adapt weights; false keeps static weights (default true)\n"
+      "  --wrr-weight-mode MODE cpu (paper QPS/normalized CPU, default) or latency (legacy)\n"
       "\n"
       "Other:\n"
       "  --config FILE          read `key = value` lines (same keys, '-' or '_'); CLI wins\n"
@@ -73,7 +74,7 @@ namespace {
       "cost_mean", "cost_sd", "seed", "out", "timeout_ms", "max_outstanding",
       "q_rif", "r_probe", "r_remove", "delta", "pool_size", "min_select_size", "probe_max_age_ms",
       "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
-      "cooldown_ms", "wrr_dynamic", "start_us", "policy_phases",
+      "cooldown_ms", "wrr_dynamic", "wrr_weight_mode", "start_us", "policy_phases",
   };
 
   std::string usage() {

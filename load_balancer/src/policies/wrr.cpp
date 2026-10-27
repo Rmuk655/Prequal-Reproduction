@@ -1,105 +1,133 @@
 #include "policies.h"
 
 #include <algorithm>
-
+#include <cmath>
+#include <stdexcept>
 #include "candidate_selection.h"
 
 namespace lb {
+  namespace { constexpr double kMinWeight = 1e-6; }
 
-  namespace {
-    // Floor for effective weights: keeps a zero/negative-weight server in the
-    // rotation (rarely) instead of starving it forever.
-    constexpr double kMinWeight = 1e-6;
-    // Guards the success_rate / latency division against a 0us EWMA.
-    constexpr double kMinLatencyUs = 1.0;
-    // Floor for the windowed success rate: an all-error window still leaves the
-    // server a sliver of traffic so recovery can be observed.
-    constexpr double kMinRate = 0.01;
-  }
-
-  WrrPolicy::WrrPolicy(const PolicyDeps& deps, clock_utils::Duration recompute_interval)
-      : servers_(deps.servers),
-        state_(deps.state),
-        dynamic_(deps.wrr_dynamic),
-        interval_(recompute_interval),
+  WrrPolicy::WrrPolicy(const PolicyDeps& deps, clock_utils::Duration interval)
+      : servers_(deps.servers), state_(deps.state), dynamic_(deps.wrr_dynamic),
+        weight_mode_(deps.wrr_weight_mode), interval_(interval),
         last_recompute_(clock_utils::now()) {
-    static_weights_.reserve(servers_->size());
-    for (const ServerInfo& s : *servers_) {
-      static_weights_.push_back(std::max(s.weight, kMinWeight));
-    }
+    if (weight_mode_ != "cpu" && weight_mode_ != "latency")
+      throw std::invalid_argument("wrr_weight_mode must be cpu or latency");
+    for (const auto& s : *servers_) static_weights_.push_back(std::max(s.weight, kMinWeight));
     weights_ = static_weights_;
     current_.assign(servers_->size(), 0.0);
-    rate_.assign(servers_->size(), 1.0);
-    // Zero baselines: the first window covers everything ServerState saw so far.
+    samples_.resize(servers_->size());
     prev_ok_.assign(servers_->size(), 0);
     prev_err_.assign(servers_->size(), 0);
+    success_rate_.assign(servers_->size(), 1);
+    poller_ = std::make_unique<PolicyPoller>(*servers_, deps.transport, true,
+        [this](int server, const wire::Frame* frame) {
+          if (!frame) {
+            std::lock_guard<std::mutex> lk(mu_);
+            samples_[server] = {};
+          } else {
+            wire::TelemetryResp sample;
+            if (wire::decode_payload(frame->payload, sample)) on_telemetry(server, sample);
+          }
+        });
+  }
+  WrrPolicy::~WrrPolicy() { stop(); }
+  void WrrPolicy::start() { if (dynamic_ && weight_mode_ == "cpu") poller_->start(); }
+  void WrrPolicy::stop() { poller_->stop(); }
+  ProbeStats WrrPolicy::probe_stats() const { return poller_->stats(); }
+
+  void WrrPolicy::on_telemetry(int server, const wire::TelemetryResp& value,
+                              clock_utils::TimePoint now) {
+    std::lock_guard<std::mutex> lk(mu_);
+    auto& sample = samples_.at(static_cast<size_t>(server));
+    const auto& prev = sample.previous;
+    sample.raw_weight = 0;
+    sample.valid_weight = false;
+    if (sample.baseline && value.completed >= prev.completed && value.cpu_us >= prev.cpu_us &&
+        value.elapsed_us > prev.elapsed_us && value.allocation_ppm > 0) {
+      // Counters are cumulative microseconds. CPU/elapsed is physical worker
+      // CPU use; divide by allocated cores (ppm / 1e6) for normalized use.
+      // Only successful completions contribute to backend QPS.
+      const double elapsed = static_cast<double>(value.elapsed_us - prev.elapsed_us);
+      const double cpu = static_cast<double>(value.cpu_us - prev.cpu_us);
+      const double qps = static_cast<double>(value.completed - prev.completed) * 1e6 / elapsed;
+      const double utilization = cpu / elapsed / (value.allocation_ppm / 1e6);
+      if (cpu > 0 && std::isfinite(utilization) && utilization > 0) {
+        sample.raw_weight = qps / utilization;
+        sample.valid_weight = std::isfinite(sample.raw_weight);
+      }
+    }
+    sample.previous = value;
+    sample.baseline = true;
+    sample.received = now;
   }
 
   std::vector<double> WrrPolicy::weights() const {
     std::lock_guard<std::mutex> lk(mu_);
     return weights_;
   }
-
   void WrrPolicy::recompute_weights(clock_utils::TimePoint now) {
     std::lock_guard<std::mutex> lk(mu_);
     if (dynamic_) recompute_locked(now);
   }
-
   void WrrPolicy::recompute_locked(clock_utils::TimePoint now) {
     last_recompute_ = now;
-    const size_t n = static_weights_.size();
-
-    // Raw dynamic weight = success_rate / ewma_latency (higher = more capacity
-    // per unit time), with success_rate taken over the window since the last
-    // recompute.
-    std::vector<double> raw(n, 0.0);
-    std::vector<bool> has(n, false);
-    double raw_sum = 0.0, static_sum = 0.0;
-    size_t with_data = 0;
-    for (size_t i = 0; i < n; ++i) {
-      int s = static_cast<int>(i);
-      uint64_t ok = state_->successes(s);
-      uint64_t err = state_->errors(s);
-      uint64_t d_ok = ok >= prev_ok_[i] ? ok - prev_ok_[i] : 0;
-      uint64_t d_err = err >= prev_err_[i] ? err - prev_err_[i] : 0;
-      prev_ok_[i] = ok;
-      prev_err_[i] = err;
-      if (d_ok + d_err > 0) {
-        rate_[i] = static_cast<double>(d_ok) / static_cast<double>(d_ok + d_err);
-      } else {
-        rate_[i] = 0.5 * (rate_[i] + 1.0);   // no news: drift back towards healthy
-      }
-      if (!state_->has_latency(s)) continue;
-      double rate = std::max(rate_[i], kMinRate);
-      double lat = std::max(state_->ewma_latency_us(s), kMinLatencyUs);
-      raw[i] = rate / lat;
-      has[i] = true;
-      raw_sum += raw[i];
+    if (weight_mode_ == "latency") {
+      recompute_latency_locked();
+      return;
+    }
+    double raw_sum = 0, static_sum = 0;
+    auto valid = [now](const Sample& s) {
+      return s.valid_weight &&
+             now - s.received <= std::chrono::seconds(2);
+    };
+    for (size_t i = 0; i < samples_.size(); ++i) {
+      if (!valid(samples_[i])) continue;
+      raw_sum += samples_[i].raw_weight;
       static_sum += static_weights_[i];
-      ++with_data;
     }
-
-    // Raw values are ~1e-3 (1/us) while static weights are ~1; rescale so the
-    // servers with data keep the same total weight they had statically. That
-    // way servers still without data (static fallback) stay comparable.
-    double scale = (with_data > 0 && raw_sum > 0.0) ? static_sum / raw_sum : 0.0;
-    for (size_t i = 0; i < n; ++i) {
-      double w = (has[i] && scale > 0.0) ? raw[i] * scale : static_weights_[i];
-      weights_[i] = std::max(w, kMinWeight);
-    }
+    for (size_t i = 0; i < samples_.size(); ++i)
+      weights_[i] = valid(samples_[i])
+          ? (raw_sum > 0 ? std::max(kMinWeight, samples_[i].raw_weight * static_sum / raw_sum)
+                         : kMinWeight)
+          : static_weights_[i];
   }
 
+  void WrrPolicy::recompute_latency_locked() {
+    // Legacy feedback: success fraction in the latest completion window,
+    // divided by client-observed latency. No new completions lets the success
+    // estimate recover halfway toward 1, so a previously failing server retries.
+    std::vector<double> raw(servers_->size(), 0);
+    double raw_sum = 0, static_sum = 0;
+    for (size_t i = 0; i < servers_->size(); ++i) {
+      const auto ok = state_->successes(static_cast<int>(i));
+      const auto err = state_->errors(static_cast<int>(i));
+      const auto d_ok = ok >= prev_ok_[i] ? ok - prev_ok_[i] : 0;
+      const auto d_err = err >= prev_err_[i] ? err - prev_err_[i] : 0;
+      prev_ok_[i] = ok;
+      prev_err_[i] = err;
+      success_rate_[i] = d_ok + d_err > 0
+          ? static_cast<double>(d_ok) / static_cast<double>(d_ok + d_err)
+          : 0.5 * (success_rate_[i] + 1);
+      if (!state_->has_latency(static_cast<int>(i))) continue;
+      raw[i] = std::max(success_rate_[i], 0.01) /
+               std::max(state_->ewma_latency_us(static_cast<int>(i)), 1.0);
+      raw_sum += raw[i];
+      static_sum += static_weights_[i];
+    }
+    for (size_t i = 0; i < servers_->size(); ++i)
+      weights_[i] = raw[i] > 0 && raw_sum > 0
+          ? std::max(kMinWeight, raw[i] * static_sum / raw_sum)
+          : static_weights_[i];
+  }
   int WrrPolicy::select() {
-    auto now = clock_utils::now();
-    std::vector<int> healthy = healthy_indices(*state_, now);
+    const auto now = clock_utils::now();
+    auto healthy = healthy_indices(*state_, now);
     if (healthy.empty()) return -1;
-
     std::lock_guard<std::mutex> lk(mu_);
     if (dynamic_ && now - last_recompute_ >= interval_) recompute_locked(now);
-
-    // Smooth WRR (nginx): only healthy servers accrue credit, so an unhealthy
-    // server neither gets picked nor builds a backlog of turns meanwhile.
-    double total = 0.0;
+    double total = 0;
     int best = -1;
     for (int i : healthy) {
       current_[i] += weights_[i];
@@ -109,5 +137,4 @@ namespace lb {
     current_[best] -= total;
     return best;
   }
-
 }

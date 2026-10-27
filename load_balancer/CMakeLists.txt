@@ -3,6 +3,7 @@ add_library(lb_core STATIC
   src/candidate_selection.cpp
   src/probe_pool.cpp
   src/probe_manager.cpp
+  src/policy_poller.cpp
   src/router.cpp
   src/policies/factory.cpp
   src/policies/random.cpp

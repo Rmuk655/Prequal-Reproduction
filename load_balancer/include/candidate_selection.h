@@ -15,19 +15,13 @@
  * unit-testable on hand-built inputs.
  *
  * HCL definitions (paper §4 "Replica selection" and §5.3):
- *   threshold = rif_quantile(probes, q_rif)            (nearest rank)
- *   q_rif <  1:  hot iff probe.rif >= threshold
+ *   threshold = rif_quantile(fresh_response_history, q_rif) (nearest rank)
+ *   0 < q_rif < 1: hot iff probe.rif > threshold
  *   q_rif == 1:  nothing is hot (the RIF limit is infinite)
  *   cold = not hot
- * Why ">=" rather than ">": the threshold is one of the pool's own RIFs, and
- * with nearest rank ceil(q*N) == N for small pools (N <= 6 at q = 0.84), so
- * ">" would make the maximum RIF never hot and silently turn RIF control off.
- * The paper (§5.3) is explicit that for any Q_RIF < 1 "any replica tied for
- * the max is considered hot", and only Q_RIF = 1 makes everything cold.
- *
- *   q_rif = 0     -> threshold = min RIF: everything hot -> lowest RIF wins
+ *   q_rif = 0     -> everything hot -> lowest RIF wins
  *                    (RIF-only control; latency only breaks ties)
- *   q_rif = 0.999 -> threshold = max RIF (N < 1000): only max-RIF probes hot
+ *   0 < q_rif < 1 -> entries strictly above the historical limit are hot
  *   q_rif = 1     -> nothing hot (latency-only control)
  *
  * Usage Example
@@ -44,18 +38,20 @@ namespace lb {
   // max(1, ceil(q * N)) - 1. q is clamped to [0, 1]. Returns 0 for an empty vector.
   uint32_t rif_quantile(const std::vector<Probe>& probes, double q);
 
-  // The hot/cold rule above for one probe, given the pool's threshold.
+  // The hot/cold rule above for one probe, given the historical threshold.
   bool is_hot(const Probe& p, uint32_t threshold, double q_rif);
 
   // Index (into `probes`) of the probe HCL would pick, nullopt if empty.
   //   all hot  -> lowest rif; ties: lower latency, then newer `received`
   //   else     -> among cold, lowest latency; ties: lower rif, then newer `received`
-  std::optional<size_t> hcl_select(const std::vector<Probe>& probes, double q_rif);
+  std::optional<size_t> hcl_select(const std::vector<Probe>& probes, double q_rif,
+                                  std::optional<uint32_t> threshold = {});
 
   // Index of the probe HCL considers worst (for pool removal), nullopt if empty.
   //   any hot  -> among hot, highest rif; ties: higher latency, then older `received`
   //   else     -> highest latency; ties: higher rif, then older `received`
-  std::optional<size_t> hcl_worst(const std::vector<Probe>& probes, double q_rif);
+  std::optional<size_t> hcl_worst(const std::vector<Probe>& probes, double q_rif,
+                                 std::optional<uint32_t> threshold = {});
 
   // Index of the probe with the oldest `received`, nullopt if empty.
   std::optional<size_t> oldest_index(const std::vector<Probe>& probes);

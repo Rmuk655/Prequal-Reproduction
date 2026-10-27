@@ -30,6 +30,8 @@
  *   probe_max_age_ms (1000) probe_timeout_ms (50) idle_probe_ms (100)
  *   seed (1)                ewma_alpha (0.2)      unhealthy_after (3)
  *   cooldown_ms (1000)      wrr_dynamic (true)    min_select_size (2)
+ *   wrr_weight_mode (cpu): cpu uses backend QPS / normalized worker CPU;
+ *                         latency keeps the previous client-side proxy.
  * Ranges are checked (std::runtime_error): rates finite in [0, 1000], *_ms
  * values at most one day, q_rif in [0, 1].
  * r_probe feeds both pool.r_probe (for b_reuse) and probe.r_probe; seed feeds
@@ -59,6 +61,7 @@ namespace lb {
     int unhealthy_after = 3;
     clock_utils::Duration cooldown = std::chrono::seconds(1);
     bool wrr_dynamic = true;
+    std::string wrr_weight_mode = "cpu"; // cpu (paper) or latency (legacy client-side proxy)
   };
 
   // Throws std::runtime_error (from config::Config) on malformed numbers.
@@ -76,12 +79,16 @@ namespace lb {
 
     void start();
     void stop();
+    // Keep old policies so late replies still reach their original owner.
+    // Only the active policy runs its background probing threads.
     void set_policy(const std::string& name);
 
     // Server index to send the next query to, -1 if none.
     int route();
     // Must be paired 1:1 (on_complete also for errors/timeouts/connection failures).
     void on_send(int server);
+    // Scheduled-arrival latency is for reporting. RPC/server/service timings
+    // are separate signals used by C3, and never replace that reported latency.
     void on_complete(int server, double latency_us, bool ok, double rpc_us = 0,
                      double server_us = 0, double service_us = 0,
                      const std::string& dispatch_policy = "");
