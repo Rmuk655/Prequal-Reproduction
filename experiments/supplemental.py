@@ -343,10 +343,8 @@ def main(argv=None):
                     control["qps"] *= profile["target_cpu"] / actual
                 save()
             if not control["ready"]:
-                state["cells"][key] = {"profile": profile, "seed": seed, "status": "cpu_control_failed"}
-                print("CPU target not reached in three pilots; cell explicitly marked failed", flush=True)
-                save()
-                continue
+                print("CPU pilot target not reached; measurement-seed CPU verification and "
+                      "bounded retries are required", flush=True)
             cell = state["cells"].setdefault(key, {
                 "profile": profile, "seed": seed, "status": "adjusting_cpu", "attempts": []})
             while len(cell["attempts"]) < 3:
@@ -363,6 +361,7 @@ def main(argv=None):
                 if actual <= 0:
                     raise RuntimeError("CPU measurement observed no work")
                 summary["cpu_target_met"] = abs(actual - profile["target_cpu"]) <= .05
+                summary["pilot_target_met"] = control["ready"]
                 with (directory / "histograms.csv").open("w") as stream:
                     writer = csv.DictWriter(stream, fieldnames=["signal", "value", "count"])
                     writer.writeheader()

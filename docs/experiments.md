@@ -594,9 +594,10 @@ constant QPS, and every attempt's summary and histogram remains in the
 checkpoint, raw files and `attempts.csv`. Final-cell plots use the first
 CPU-valid attempt, or the third attempt with an explicit warning if none
 meets the target. No latency ranking enters this control decision.
-A setting that misses the
-target in all three pilots is marked `cpu_control_failed`, not replaced by
-invented latency. All timeout/error observations receive the existing
+Missing the target in all three pilots emits an explicit warning and records
+`pilot_target_met=false`; that independent seed cannot establish the CPU of
+the measurement seed. The measurement and its bounded retries still run, and
+only actual measured CPU determines `cpu_target_met`. All timeout/error observations receive the existing
 five-second penalty in latency quantiles. The six-hour budget can produce a
 partial batch, which is labeled `budget_exhausted` with full coverage retained.
 

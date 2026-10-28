@@ -75,29 +75,34 @@ class SweepTests(unittest.TestCase):
             qps_values.append(qps)
             return {"qps": qps}
 
-        cpu_values = iter([.75, .6, .75])
-
         def summarize(manifest):
             return {"work_cpu_in_allocations": next(cpu_values), "offered_qps": manifest["qps"]}, []
 
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "batch"
-            with patch.object(supplemental, "profiles", return_value=[profile]), \
-                 patch.object(supplemental.runner, "calibrate", return_value={"nominal_qps": 100}), \
-                 patch.object(supplemental.runner, "placement", return_value={}), \
-                 patch.object(supplemental, "trial", side_effect=trial), \
-                 patch.object(supplemental, "summarize", side_effect=summarize), \
-                 patch.object(supplemental, "plot"):
-                supplemental.main(["--out", str(output), "--figures", "9", "--seeds", "801"])
-            state = json.loads((output / "supplemental.json").read_text())
-            cell = next(iter(state["cells"].values()))
-            attempts = list(csv.DictReader((output / "attempts.csv").open()))
-        self.assertEqual(qps_values, [75, 75, 93.75])
-        self.assertEqual(state["status"], "complete")
-        self.assertEqual(len(cell["attempts"]), 2)
-        self.assertFalse(cell["attempts"][0]["summary"]["cpu_target_met"])
-        self.assertTrue(cell["summary"]["cpu_target_met"])
-        self.assertEqual(len(attempts), 2)
+        for values, expected_qps, pilot_met in [
+                ([.75, .6, .75], [75, 75, 93.75], True),
+                ([.6, .6, .6, .6, .75], [75, 93.75, 117.1875, 146.484375, 183.10546875], False)]:
+            cpu_values = iter(values)
+            qps_values.clear()
+            with self.subTest(pilot_met=pilot_met), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "batch"
+                with patch.object(supplemental, "profiles", return_value=[profile]), \
+                     patch.object(supplemental.runner, "calibrate", return_value={"nominal_qps": 100}), \
+                     patch.object(supplemental.runner, "placement", return_value={}), \
+                     patch.object(supplemental, "trial", side_effect=trial), \
+                     patch.object(supplemental, "summarize", side_effect=summarize), \
+                     patch.object(supplemental, "plot"):
+                    supplemental.main(["--out", str(output), "--figures", "9", "--seeds", "801"])
+                state = json.loads((output / "supplemental.json").read_text())
+                cell = next(iter(state["cells"].values()))
+                with (output / "attempts.csv").open() as stream:
+                    attempts = list(csv.DictReader(stream))
+            self.assertEqual(qps_values, expected_qps)
+            self.assertEqual(state["status"], "complete")
+            self.assertEqual(len(cell["attempts"]), 2)
+            self.assertFalse(cell["attempts"][0]["summary"]["cpu_target_met"])
+            self.assertTrue(cell["summary"]["cpu_target_met"])
+            self.assertEqual(cell["summary"]["pilot_target_met"], pilot_met)
+            self.assertEqual(len(attempts), 2)
 
     def test_coincidences_count_distinct_clients_not_repeated_requests(self):
         rows = [{"dispatch_us": at, "logical_client": client, "server": server}
