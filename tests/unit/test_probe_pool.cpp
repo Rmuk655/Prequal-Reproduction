@@ -87,6 +87,20 @@ TEST(selection_observes_raw_history_threshold_without_changing_reuse) {
   CHECK(info.fallback);
 }
 
+TEST(inclusive_pool_marks_maximum_ties_hot_without_changing_the_default) {
+  for (bool inclusive : {false, true}) {
+    auto params = unlimited_params();
+    params.q_rif = .999;
+    params.hcl_inclusive = inclusive;
+    lb::ProbePool pool(params);
+    pool.add(P(0, 1, 900, 0));
+    pool.add(P(1, 5, 10, 0));
+    lb::PoolSelection info;
+    CHECK_EQ(*pool.select(at(0), {}, true, &info), inclusive ? 0 : 1);
+    CHECK_EQ(info.rif_limit, 5);
+  }
+}
+
 TEST(scored_pool_consumes_best_current_duplicate_and_bumps_all_server_entries) {
   auto params = unlimited_params();
   params.q_rif = 0;

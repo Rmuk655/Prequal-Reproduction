@@ -41,6 +41,8 @@ TEST(hcl_inclusive_sensitivity_changes_only_threshold_ties) {
   const std::vector<lb::Probe> ps = {P(0, 1, 900), P(1, 5, 10)};
   CHECK_EQ(*lb::hcl_select(ps, .999, 5), 1u);
   CHECK_EQ(*lb::hcl_select(ps, .999, 5, true), 0u);
+  CHECK_EQ(*lb::hcl_worst(ps, .999, 5), 0u);
+  CHECK_EQ(*lb::hcl_worst(ps, .999, 5, true), 1u);
   for (bool inclusive : {false, true}) {
     CHECK_EQ(*lb::hcl_select(ps, 0, 5, inclusive), 0u);
     CHECK_EQ(*lb::hcl_select(ps, 1, 5, inclusive), 1u);

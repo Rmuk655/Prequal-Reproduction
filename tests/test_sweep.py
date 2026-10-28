@@ -7,9 +7,49 @@ from unittest.mock import patch
 from experiments import sweep_figure7 as sweep
 from experiments import sweep_antagonist as antagonist
 from experiments import compare_ll_clients as ll_clients
+from experiments import supplemental
 
 
 class SweepTests(unittest.TestCase):
+    def test_supplemental_profiles_cover_paper_grids_without_invalid_reuse(self):
+        profiles = supplemental.profiles()
+        self.assertEqual(len(profiles), 48)
+        rates = [p for p in profiles if p["figure"] == "8"]
+        self.assertEqual(len(rates), 7)
+        self.assertEqual([p["r_probe"] for p in rates], supplemental.PROBE_RATES)
+        self.assertTrue(all(p["r_remove"] == .25 and p["target_cpu"] == 1.5 for p in rates))
+        for p in profiles:
+            self.assertTrue((1 - p["pool_size"] / 10) * p["r_probe"] - p["r_remove"] > 0)
+        quantiles = [p for p in profiles if p["figure"] == "9"]
+        for inclusive in (False, True):
+            self.assertEqual([p["q_rif"] for p in quantiles if p["hcl_inclusive"] == inclusive],
+                             supplemental.QUANTILES)
+        self.assertTrue(all(p["slow_servers"] == 5 for p in quantiles))
+        linear = [p for p in profiles if p["figure"] == "10"]
+        self.assertEqual([p["linear_lambda"] for p in linear], supplemental.LAMBDAS)
+        self.assertTrue(all(p["target_cpu"] == .94 and p["slow_servers"] == 5 for p in linear))
+
+    def test_supplemental_summary_uses_measured_cpu_and_observed_thresholds(self):
+        records = [{"scheduled_us": i * 100000, "status": 2 if i == 3 else 0,
+                    "latency_us": 1000, "local_rif": 0, "rif_limit": 3 if i < 3 else -1,
+                    "infinite_limit": int(i == 3), "pool_fallback": 0,
+                    "selected_hot": 0, "pool_occupancy": 4} for i in (1, 2, 3)]
+        with tempfile.TemporaryDirectory() as directory:
+            with (Path(directory) / "server-0.csv").open("w") as stream:
+                stream.write("elapsed_us,cpu_us,rif\n0,0,1\n1000000,200000,7\n2000000,400000,9\n")
+            manifest = {"deadline_us": 5000000, "settings": {"allocation": .25},
+                        "trials": [{"path": directory, "server_starts_us": [0], "start_us": 0,
+                                    "warmup_s": 0, "client_cpu_seconds": 1, "client_wall_seconds": 2.1,
+                                    "phases": [{"start_s": 0, "end_s": 2.1, "qps": 100}]}]}
+            with patch.object(supplemental.analysis, "read_requests", return_value=records):
+                summary, histogram = supplemental.summarize(manifest)
+        self.assertAlmostEqual(summary["work_cpu_in_allocations"], .8)
+        self.assertEqual(summary["limit_p99"], 3)
+        self.assertEqual(summary["rif_p99"], 9)
+        self.assertEqual(summary["p99_us"], 5000000)
+        self.assertAlmostEqual(summary["infinite_limit_fraction"], 1 / 3)
+        self.assertIn({"signal": "infinite_limit", "value": 1, "count": 1}, histogram)
+
     def test_coincidences_count_distinct_clients_not_repeated_requests(self):
         rows = [{"dispatch_us": at, "logical_client": client, "server": server}
                 for at, client, server in [(0, 0, 0), (100, 0, 0), (200, 1, 0),

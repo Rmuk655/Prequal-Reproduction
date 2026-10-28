@@ -560,6 +560,56 @@ captured under the pool lock before reuse increments; they do not issue
 additional probes or consume additional reuse budget. Existing measurements
 remain unchanged.
 
+Run the missing figures with:
+
+```sh
+MPLBACKEND=Agg python -u -m experiments.supplemental --out results/supplemental
+```
+
+The batch has 48 settings and three seeds (801-803), or 144 measurement trials:
+seven probing rates for Figure 8; fourteen Q_RIF values for each of the strict
+and inclusive Figure 9 variants; and thirteen Linear coefficients for
+Appendix A / Figure 10. Each trial measures 90 seconds after ten-second warmup.
+Ten servers and ten client processes keep the same physical-core placement.
+These are independent trials, not a reconstruction of continuous transitions
+or preserved backlog between steps; plot titles explicitly state this.
+
+One homogeneous and one five-fast/five-slow low-load calibration measure
+actual CPU cost and RIF-1 response times. Each setting then gets up to three
+20-second CPU pilots (five-second warmup) on independent seed 1101. Offered
+QPS is adjusted from actual work-thread counters to approach the requested
+aggregate CPU: 150% of allocation for Figure 8, 75% for Figure 9 and 94% for
+Appendix A. The resulting QPS and measured alpha are frozen across the three
+measurement seeds for that setting. This is needed because changing routing
+changes the fraction of queries receiving 2x work; fixed QPS alone would not
+keep CPU constant.
+All Figure 9 and Appendix A settings share the same heterogeneous calibration
+and alpha; alpha is not refitted for individual Linear coefficients.
+
+Every measurement reports actual CPU again. The absolute tolerance is five
+percentage points of allocation; misses are retained and explicitly marked
+`cpu_target_met=false`, and plots warn about them. A setting that misses the
+target in all three pilots is marked `cpu_control_failed`, not replaced by
+invented latency. All timeout/error observations receive the existing
+five-second penalty in latency quantiles. The six-hour budget can produce a
+partial batch, which is labeled `budget_exhausted` with full coverage retained.
+
+`summary.csv` contains latency/RIF/observed-threshold quantiles, actual CPU,
+pool occupancy, fallback frequency and dispatch/client CPU diagnostics.
+`distributions.csv` and the checkpoint retain backend RIF, finite and infinite
+client-limit counts, and five-percentage-point actual CPU bins. Backend RIF
+and CPU are sampled at the existing 250 ms cadence; client limits are
+request-weighted observations, not simultaneous fleet-wide limits.
+The plots show available-seed mean quantiles rather than pooled percentile
+estimates. Figure 9 includes both linear/log latency panels and a visible
+CPU-distribution heatmap; the inclusive variant is a separate labeled chart.
+No numerical or ranking agreement with the paper is assumed.
+
+The driver saves progress after every pilot and trial. Resume with identical
+arguments plus `--resume` and the same committed source. Incomplete trial
+directories are preserved and must be moved aside before retrying; completed
+measurements are never overwritten.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
