@@ -20,6 +20,7 @@ LOCAL = ["least_loaded", "ll_po2c", "yarp_po2c"]
 KEYS = [
     "clients", "workers", "pool_size", "r_probe", "r_remove", "q_rif", "linear_lambda",
     "antagonist_multiplier", "antagonist_on_ms", "antagonist_off_ms", "probe_max_age_ms",
+    "antagonist_pattern", "yarp_poll_ms",
 ]
 POOLS = [(2, 1, .25), (2, 2, 1), (4, 2, 1), (6, 2, .25), (4, 3, 1),
          (6, 3, 1), (8, 3, .25), (6, 6, 1), (8, 6, 1)]
@@ -273,7 +274,7 @@ class Sweep:
                     if record["stage"] == "screen"]
         return self.best(profiles, 2)
 
-    def confirm(self):
+    def confirm(self, seeds=(401, 402, 403), duration=55, warmup=5):
         if not self.state["selected"]:
             self.state["selected"] = self.candidates()
             self.save()
@@ -281,26 +282,27 @@ class Sweep:
             # Keep the paper's Linear row at .5; test optimized Linear separately.
             profile = {**trained, "linear_lambda": .5}
             jobs = [(policy, load, seed) for policy in runner.POLICIES
-                    for load in (.7, .9) for seed in (401, 402, 403)]
+                    for load in (.7, .9) for seed in seeds]
             random.Random(401).shuffle(jobs)
             records = []
             for policy, load, seed in jobs:
-                records.append(self.cell(profile, policy, load, seed, "confirmation", 55, 5))
+                records.append(self.cell(profile, policy, load, seed, "confirmation", duration, warmup))
             if all(record["status"] == "complete" for record in records):
                 manifests = [json.loads((Path(r["path"]) / "manifest.json").read_text()) for r in records]
                 manifest = manifests[0]
                 manifest["trials"] = [m["trials"][0] for m in manifests]
                 for trial, record in zip(manifest["trials"], records):
-                    trial["repeat"] = record["seed"] - 401
+                    trial["repeat"] = seeds.index(record["seed"])
                 manifest["settings"]["policies"] = runner.POLICIES
                 manifest["settings"]["loads"] = [.7, .9]
-                manifest["settings"]["repeats"] = 3
-                manifest["settings"]["repeat_seeds"] = [401, 402, 403]
+                manifest["settings"]["repeats"] = len(seeds)
+                manifest["settings"]["repeat_seeds"] = list(seeds)
                 manifest["settings"]["no_plot"] = False
                 manifest["settings"]["label"] = (
                     f"Held-out calibrated profile {number + 1}: "
                     f'{profile["clients"]} clients, {profile["workers"]} workers; '
-                    f'Q_RIF={profile["q_rif"]:g}; Linear lambda=.5'
+                    f'Q_RIF={profile["q_rif"]:g}; Linear lambda=.5; '
+                    f'{profile.get("antagonist_pattern", "exponential")} antagonist'
                 )
                 output = self.output / f"confirmation-{number + 1}"
                 output.mkdir(exist_ok=True)
@@ -312,8 +314,8 @@ class Sweep:
         for trained in self.state["selected"]:
             if trained["linear_lambda"] != .5:
                 for load in (.7, .9):
-                    for seed in (401, 402, 403):
-                        self.cell(trained, "linear", load, seed, "confirmation", 55, 5)
+                    for seed in seeds:
+                        self.cell(trained, "linear", load, seed, "confirmation", duration, warmup)
 
 
 def main(argv=None):

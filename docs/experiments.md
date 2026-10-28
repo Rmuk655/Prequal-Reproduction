@@ -362,6 +362,38 @@ average interference. The runner records the correct expected capacity for
 each shape. All shapes continue to pace actual CPU work inside each server;
 none starts competing busy-loop threads or a separate executable.
 
+Run the bounded shape comparison with:
+
+```sh
+MPLBACKEND=Agg python -m experiments.sweep_antagonist \
+  --out results/antagonist-shape-sweep --budget-hours 6
+```
+
+It compares all five shapes at two-second and ten-second reference time
+scales, ten servers/ten clients, severity eight, and approximately equal
+expected capacity (3.3 times allocation). Taper and ramp double their active
+duration, and Poisson adjusts its arrival gap, to match the reference's
+20% mean interference fraction without changing peak severity.
+Seed 501 screens all six load-aware policies at 70%/90%, with 60/90-second
+trials and ten-second warmup. Pool six, three probes/query, Q_RIF=.5, Linear
+lambda=.5 and budget-matched YARP are fixed across shapes.
+
+The sweep confirms one screened profile from each time scale on fresh seeds
+601-603, all nine policies, with 90-second trials. It only promotes complete
+six-policy comparisons with less than 1% failed requests and finite p99 below
+the deadline, avoiding the earlier timeout-ceiling ties. Screening still
+selects by exploratory Prequal/comparator ratios; only held-out results
+support comparative claims. The six-hour limit can leave incomplete cells or
+panels, which are explicitly reported and retained.
+
+`capacity.csv` reports expected capacity, sampled available capacity, actual
+work-thread CPU, backend RIF p99 and probe counters. Available capacity is
+sampled at the existing 250 ms backend telemetry interval, so short periodic
+pulses can alias; do not treat that sampled average as an exact integral.
+Finite random episodes can also differ from their stationary mean.
+`screen.csv`, the restart checkpoint and raw logs retain every attempted cell.
+Use `--resume` with the same committed implementation after interruption.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
