@@ -11,6 +11,11 @@ namespace lb {
       : servers_(deps.servers), state_(deps.state) {}
 
   int LeastLoadedPolicy::select() {
+    return select_observed(nullptr);
+  }
+
+  int LeastLoadedPolicy::select_observed(SelectionInfo* info) {
+    if (info) *info = {};
     std::vector<int> healthy = healthy_indices(*state_, clock_utils::now());
     if (healthy.empty()) return -1;
 
@@ -20,6 +25,10 @@ namespace lb {
     std::vector<int> ties;
     for (int i : healthy) {
       int64_t r = state_->rif(i);
+      if (info) {
+        info->candidates.push_back(i);
+        info->counts.push_back(r);
+      }
       if (r < best) {
         best = r;
         ties.clear();
@@ -29,6 +38,11 @@ namespace lb {
       }
     }
     std::lock_guard<std::mutex> lk(mu_);
+    if (info) {
+      info->local_rif = best;
+      info->minimum_ties = static_cast<int>(ties.size());
+      info->previous_server = last_;
+    }
     int chosen = ties[0];
     int nearest = static_cast<int>(servers_->size()) + 1;
     for (int i : ties) {

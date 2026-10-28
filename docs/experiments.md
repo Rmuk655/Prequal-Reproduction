@@ -423,7 +423,22 @@ were zero. Confirmation YARP/Prequal sent-probe ratios were .99946-1.00707.
 The checkpoint, capacity table, complete screening table and both held-out
 panels are preserved; unconfirmed shapes have screening evidence only.
 
-### Queued LL versus LL-Po2C client-count experiment
+For comparison across all shapes, the ten-second-reference screening results
+(seed 501 only, not held-out confirmation) gave:
+
+| Shape | Prequal p99 70% / 90% (ms) | Linear p99 70% / 90% (ms) |
+|---|---:|---:|
+| Exponential ON/OFF | 388.2 / 389.0 | 382.7 / 367.7 |
+| Periodic ON/OFF | 394.0 / 383.2 | 364.0 / 345.9 |
+| Taper | 215.9 / 207.3 | 205.3 / 195.3 |
+| Triangular ramp | 205.4 / 198.5 | 194.8 / 186.0 |
+| Poisson bursts | 442.2 / 435.7 | 412.6 / 398.7 |
+
+Equal average lost capacity does not imply equal queueing: longer flat
+constrained episodes produce different tails from gradual changes. These
+single-seed screens do not establish significant pairwise differences.
+
+### LL versus LL-Po2C client-count experiment
 
 After the current sweeps finish, compare LL and LL-Po2C with ten servers and
 10, 25, 50 and 100 independent logical clients. At each of the existing
@@ -432,7 +447,7 @@ counts and policies: each logical client receives aggregate QPS divided by
 the number of logical clients. Freeze one capacity calibration for the batch.
 Keep request sizes, ten workers/server, CPU placement, aggregate server
 capacity and the baseline exponential antagonist (severity eight, mean
-2 s ON / 8 s OFF) unchanged. Use matched server seeds and antagonist timelines
+2 s ON / 8 s OFF) unchanged. Use matched server seeds and antagonist parameters
 across policies, with three independent repeats and 90-second measurement
 windows after ten-second warmup.
 
@@ -454,10 +469,41 @@ LL tie-breaking and LL-Po2C sampled-pair ties without changing either policy.
 Use existing request/response instrumentation where possible; diagnostics
 must not introduce decision-time probes or shared routing state.
 
-This is queued work, not an implemented driver or a completed result. It
-requires logical-client multiplexing and routing diagnostics after the
-running sweep's implementation freeze ends. Report client CPU and dispatch
-delay so generator saturation is not mistaken for a policy effect.
+The driver now implements this matrix:
+
+```sh
+MPLBACKEND=Agg python -m experiments.compare_ll_clients --out results/ll-client-count
+```
+
+It shuffles all 48 cells, freezes a single ten-client calibration, and retains
+per-cell manifests and raw request/server observations. `summary.csv` includes
+client CPU, dispatch delay, successful completions/second, deadline-penalized
+p99, selected local counts and admission RIF quantiles. The RIF gap subtracts
+`local_count + 1`, because admission RIF includes the new query but the
+selection-time local count does not. This gap is not a simultaneous-state
+measurement. `server-distribution.csv` preserves per-server request shares,
+`logical-clients.csv` includes each client's first server, and `coincidences.csv`
+contains histograms of distinct logical clients choosing each server within
+aligned 1/5/10 ms dispatch-time bins, including empty bins.
+
+Optional routing diagnostics record the candidates and counts actually used
+by each selection, rather than taking a later snapshot or drawing another
+pair. The analysis checks LL's existing circular-nearest tie rule and Po2C's
+distinct sampled pair without changing their decisions or RNG streams.
+Each process shares its existing query event loop/connections across its
+logical clients, but sends and completions update only the owning client's
+router. The process-level Poisson stream is independently marked by logical
+client identity, preserving the total arrival/cost streams for unchanged
+process rates and seeds when multiplexing changes. The 25-client layout uses
+two or three clients per process, with process QPS proportional to that count;
+aggregate expected QPS remains fixed, but traces across client counts need not
+be identical. Server/client timestamps are retained: equal antagonist seeds
+do not eliminate process-start timing jitter. No selection-time network
+requests are added.
+
+Report client CPU and dispatch delay so generator saturation is not mistaken
+for a policy effect. The default windows are 90 seconds of measurement after
+ten seconds of warmup; no results are claimed until the batch completes.
 
 ### Completed calibrated run
 

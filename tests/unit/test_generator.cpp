@@ -170,7 +170,8 @@ TEST(write_csv_format) {
   std::remove(path.c_str());
   REQUIRE(lines.size() == 4u);
   CHECK_EQ(lines[0], std::string("id,scheduled_us,server,cost,latency_us,status,policy,"
-                               "dispatch_us,rpc_us,server_latency_us,service_time_us,rif_at_admission"));
+                               "dispatch_us,rpc_us,server_latency_us,service_time_us,rif_at_admission,"
+                               "logical_client,local_rif,minimum_ties,previous_server,candidate_counts"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
   CHECK(lines[3].find(",1.5,2,") != std::string::npos);
 
@@ -629,4 +630,56 @@ TEST(arrival_stream_independent_of_policy_seed) {
   using namespace lb::seed_stream;
   CHECK(lb::derive_seed(11, kArrivals) != lb::derive_seed(11, kPolicy));
   CHECK(lb::derive_seed(11, kCosts) != lb::derive_seed(11, kArrivals));
+}
+
+TEST(logical_clients_keep_independent_counters_and_completion_owners) {
+  for (bool timeout : {false, true}) {
+    test_support::FakeBackend backend;
+    backend.set_fixed_delay(timeout ? 80ms : 3ms);
+    REQUIRE(backend.start());
+    std::shared_ptr<transport::Transport> transport = transport::make_tcp();
+    auto servers = servers_for({backend.endpoint()});
+    lb::Router a(servers, router_config("least_loaded"), transport);
+    lb::Router b(servers, router_config("least_loaded"), transport);
+    auto cfg = gen_config(300, 180ms);
+    cfg.logical_client_offset = 20;
+    cfg.routing_diagnostics = true;
+    cfg.request_timeout = timeout ? 15ms : 1s;
+    wg::Generator gen(cfg, std::vector<lb::Router*>{&a, &b}, transport);
+    auto result = gen.run();
+    uint64_t counts[2] = {};
+    for (const auto& r : gen.records()) {
+      REQUIRE(r.logical_client == 20 || r.logical_client == 21);
+      ++counts[r.logical_client - 20];
+      CHECK(r.selection.local_rif >= 0);
+      CHECK_EQ(r.selection.minimum_ties, 1);
+    }
+    for (int i = 0; i < 2; ++i) {
+      const auto& state = i ? b.state() : a.state();
+      CHECK(counts[i] > 0);
+      CHECK_EQ(state.total_rif(), 0);
+      CHECK_EQ(state.successes(0) + state.errors(0), counts[i]);
+    }
+    CHECK_EQ(backend.connections_accepted(), 1u);
+    CHECK(timeout ? result.timeouts > 0 : result.ok > 0);
+  }
+}
+
+TEST(logical_client_assignment_preserves_total_arrival_and_cost_streams) {
+  test_support::FakeBackend backend;
+  REQUIRE(backend.start());
+  std::shared_ptr<transport::Transport> transport = transport::make_tcp();
+  auto servers = servers_for({backend.endpoint()});
+  lb::Router a(servers, router_config("least_loaded"), transport);
+  lb::Router b(servers, router_config("ll_po2c"), transport);
+  auto cfg = gen_config(200, 150ms);
+  wg::Generator one(cfg, a, transport);
+  one.run();
+  wg::Generator two(cfg, std::vector<lb::Router*>{&a, &b}, transport);
+  two.run();
+  REQUIRE(one.records().size() == two.records().size());
+  for (size_t i = 0; i < one.records().size(); ++i) {
+    CHECK_EQ(one.records()[i].scheduled_us, two.records()[i].scheduled_us);
+    CHECK_EQ(one.records()[i].cost, two.records()[i].cost);
+  }
 }

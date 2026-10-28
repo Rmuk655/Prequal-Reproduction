@@ -176,9 +176,9 @@ namespace lb {
     policy_->on_rate(qps);
   }
 
-  int Router::route() {
+  int Router::route(SelectionInfo* info) {
     std::lock_guard<std::mutex> lk(policy_mu_);
-    return policy_->select();
+    return info ? policy_->select_observed(info) : policy_->select();
   }
 
   // Out-of-range indices (e.g. -1 from route() with nothing to pick) are

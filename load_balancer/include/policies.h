@@ -114,6 +114,7 @@ namespace lb {
    public:
     explicit LeastLoadedPolicy(const PolicyDeps& deps);
     int select() override;
+    int select_observed(SelectionInfo* info) override;
     std::string name() const override { return "least_loaded"; }
 
    private:
@@ -129,6 +130,7 @@ namespace lb {
    public:
     explicit LlPo2cPolicy(const PolicyDeps& deps);
     int select() override;
+    int select_observed(SelectionInfo* info) override;
     std::string name() const override { return "ll_po2c"; }
 
    private:

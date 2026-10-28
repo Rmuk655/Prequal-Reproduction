@@ -6,9 +6,54 @@ from unittest.mock import patch
 
 from experiments import sweep_figure7 as sweep
 from experiments import sweep_antagonist as antagonist
+from experiments import compare_ll_clients as ll_clients
 
 
 class SweepTests(unittest.TestCase):
+    def test_coincidences_count_distinct_clients_not_repeated_requests(self):
+        rows = [{"dispatch_us": at, "logical_client": client, "server": server}
+                for at, client, server in [(0, 0, 0), (100, 0, 0), (200, 1, 0),
+                                            (1000, 2, 0), (2000, 3, 0)]]
+        result = ll_clients.coincidence_histogram(rows, 2, 0, 2000)
+        one_ms = {(r["server"], r["distinct_clients"]): r["windows"]
+                  for r in result if r["bin_ms"] == 1}
+        self.assertEqual(one_ms[(0, 2)], 1)
+        self.assertEqual(one_ms[(0, 1)], 1)
+        self.assertEqual(one_ms[(1, 0)], 2)
+
+    def test_selection_checks_detect_wrong_tie_break_and_duplicate_samples(self):
+        row = {"candidate_counts": "0:0;1:0;2:0", "local_rif": 0,
+               "minimum_ties": 3, "previous_server": 0, "server": 1}
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded", 3)["selection_violations"], 0)
+        row["server"] = 0
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded", 3)["selection_violations"], 1)
+        row.update(candidate_counts="0:0;0:0", minimum_ties=2)
+        self.assertEqual(ll_clients.selection_checks([row], "ll_po2c", 3)["selection_violations"], 1)
+
+    def test_logical_client_matrix_reuses_one_calibration_and_fixed_process_count(self):
+        observed = []
+
+        def run(args, calibration):
+            observed.append((args.clients, args.client_processes, args.policies[0],
+                             args.loads[0], args.repeat_seeds[0], calibration))
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            calibration = {"nominal_qps": 123}
+            with patch.object(ll_clients.runner, "calibrate", return_value=calibration) as calibrate, \
+                 patch.object(ll_clients.runner, "placement", return_value={}), \
+                 patch.object(ll_clients.runner, "run", side_effect=run), \
+                 patch.object(ll_clients, "diagnostics", return_value=({"p99_us": 1000}, [], [], [])), \
+                 patch.object(ll_clients, "plot"):
+                ll_clients.main(["--out", str(Path(directory) / "comparison")])
+            self.assertEqual(calibrate.call_count, 1)
+        self.assertEqual(len(observed), 48)
+        self.assertEqual({row[:5] for row in observed},
+                         {(clients, 10, policy, load, seed) for clients in (10, 25, 50, 100)
+                          for policy in ("least_loaded", "ll_po2c") for load in (.7, .9)
+                          for seed in (701, 702, 703)})
+        self.assertTrue(all(row[-1] is calibration for row in observed))
+
     def test_shape_profiles_match_mean_capacity_and_cover_both_time_scales(self):
         groups = antagonist.profiles({})
         self.assertEqual(len(groups), 2)

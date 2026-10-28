@@ -37,11 +37,23 @@
 
 namespace lb {
 
+  struct SelectionInfo {
+    int64_t local_rif = -1;
+    int minimum_ties = 0;
+    int previous_server = -1;
+    std::vector<int> candidates;
+    std::vector<int64_t> counts;
+  };
+
   class Policy {
    public:
     virtual ~Policy() = default;
 
     virtual int select() = 0;   // server index, -1 if none
+    virtual int select_observed(SelectionInfo* info) {
+      if (info) *info = {};
+      return select();
+    }
     virtual void on_send(int server) { (void)server; }
     virtual void on_complete(int server, double latency_us, bool ok) {
       (void)server; (void)latency_us; (void)ok;

@@ -18,6 +18,47 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_logical_clients_share_processes_without_multiplying_offered_load(self):
+        args = runner.options(["--out", "unused", "--clients", "25", "--client-processes", "10",
+                               "--routing-diagnostics"])
+        commands = []
+
+        class Child:
+            returncode = 0
+
+            def wait(self, timeout):
+                pass
+
+        class Processes:
+            def launch(self, command, cpus, log):
+                commands.append(command)
+                out = Path(command[command.index("--out") + 1])
+                out.write_text("records\n")
+                return Child(), command
+
+        with tempfile.TemporaryDirectory() as directory:
+            runner.execute_clients(args, Path(directory), {"client_cpus": [20, 21]},
+                                   Processes(), "127.0.0.1:19000",
+                                   [{"start_s": 0, "end_s": 1, "qps": 1000, "policy": "least_loaded"}],
+                                   100, 701)
+        logical_ids, rates = [], []
+        for command in commands:
+            value = lambda key: command[command.index(key) + 1]
+            count, offset = value("--logical-clients"), value("--logical-client-offset")
+            logical_ids.extend(range(offset, offset + count))
+            rate = float(value("--ramp").split(":")[1])
+            rates.append(rate)
+            self.assertAlmostEqual(rate / count, 40)
+        self.assertEqual(len(commands), 10)
+        self.assertEqual(logical_ids, list(range(25)))
+        self.assertAlmostEqual(sum(rates), 1000)
+
+    def test_invalid_client_process_count_fails_before_launch(self):
+        for count in ("0", "-1", "11"):
+            args = runner.options(["--out", "unused", "--client-processes", count])
+            with self.assertRaisesRegex(ValueError, "client-processes"):
+                runner.run(args)
+
     def test_capacity_metadata_distinguishes_gradual_and_overlapping_bursts(self):
         args = runner.options(["--out", "unused", "--antagonist-multiplier", "8",
                                "--antagonist-on-ms", "2000", "--antagonist-off-ms", "8000"])

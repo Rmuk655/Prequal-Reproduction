@@ -85,6 +85,7 @@ namespace lb {
     constexpr uint64_t kProbeIdle = 0x706f6c6963790005ULL;       // + worker index
     constexpr uint64_t kArrivals = 0x776b6c6400000001ULL;        // workload generator
     constexpr uint64_t kCosts = 0x776b6c6400000002ULL;
+    constexpr uint64_t kLogicalClients = 0x776b6c6400000003ULL;
   }
 
 }

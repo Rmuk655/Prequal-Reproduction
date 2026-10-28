@@ -66,6 +66,8 @@ namespace wg {
     // prevents process launch order from shifting the load/policy boundaries.
     int64_t start_us = 0;          // absolute steady-clock epoch; 0 starts immediately
     std::vector<PolicyPhase> policy_phases;
+    int logical_client_offset = 0;
+    bool routing_diagnostics = false;
   };
 
   // RequestRecord::status values.
@@ -89,6 +91,8 @@ namespace wg {
     uint64_t server_latency_us = 0;
     uint64_t service_time_us = 0;  // server execution elapsed time, without its queue wait
     uint32_t rif_at_admission = 0;
+    int logical_client = 0;
+    lb::SelectionInfo selection;
   };
 
   struct Summary {
@@ -114,6 +118,10 @@ namespace wg {
    public:
     Generator(GeneratorConfig cfg, lb::Router& router,
               std::shared_ptr<transport::Transport> transport);
+    // The total schedule is split into independent Poisson client streams.
+    // Routing state is private; only the query connections/event loop are shared.
+    Generator(GeneratorConfig cfg, std::vector<lb::Router*> routers,
+              std::shared_ptr<transport::Transport> transport);
     ~Generator();
 
     Generator(const Generator&) = delete;
@@ -133,7 +141,7 @@ namespace wg {
 
    private:
     GeneratorConfig cfg_;
-    lb::Router& router_;
+    std::vector<lb::Router*> routers_;
     std::shared_ptr<transport::Transport> transport_;
     std::vector<RequestRecord> records_;
     std::atomic<bool> stop_{false};
@@ -147,7 +155,7 @@ namespace wg {
   // max(1, ceil(q * N)) - 1, q in [0, 1]. 0 for an empty vector.
   double percentile_sorted(const std::vector<double>& sorted, double q);
 
-  // CSV header: id,scheduled_us,server,cost,latency_us,status
+  // Includes request/response timing, logical owner and optional routing diagnostics.
   bool write_csv(const std::string& path, const std::vector<RequestRecord>& records);
 
   void print_summary(std::ostream& os, const Summary& s);

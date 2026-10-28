@@ -95,6 +95,7 @@ namespace wg {
       double server_us = 0;
       double service_us = 0;
       std::string policy;
+      size_t logical_client = 0;
     };
 
     /*
@@ -112,10 +113,10 @@ namespace wg {
      */
     class Run {
      public:
-      Run(const GeneratorConfig& cfg, lb::Router& router,
+      Run(const GeneratorConfig& cfg, const std::vector<lb::Router*>& routers,
           std::shared_ptr<transport::Transport> transport,
           std::vector<RequestRecord>& records, std::atomic<bool>& stop)
-          : cfg_(cfg), router_(router), transport_(std::move(transport)),
+          : cfg_(cfg), router_(*routers.front()), routers_(routers), transport_(std::move(transport)),
             records_(records), stop_(stop) {}
 
       ~Run() {
@@ -130,7 +131,7 @@ namespace wg {
      private:
       void connect_initial();
       void dispatch_loop(TimePoint start);
-      void dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost);
+      void dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost, size_t logical_client);
       void io_loop();
       void connector_loop();
 
@@ -155,6 +156,7 @@ namespace wg {
 
       const GeneratorConfig& cfg_;
       lb::Router& router_;
+      const std::vector<lb::Router*>& routers_;
       std::shared_ptr<transport::Transport> transport_;
       std::vector<RequestRecord>& records_;   // guarded by mu_ during the run
       std::atomic<bool>& stop_;
@@ -238,7 +240,7 @@ namespace wg {
 
       Summary s = summarize(records_, seconds_between(start, dispatch_end));
       s.wall_s = seconds_between(start, end);
-      s.probes_sent = router_.probe_stats().sent;
+      for (const auto* router : routers_) s.probes_sent += router->probe_stats().sent;
       return s;
     }
 
@@ -278,7 +280,8 @@ namespace wg {
       auto update_probe_rate = [&] {
         if (router_.config().yarp_poll_ms != 0) return;
         const double elapsed = seconds_between(start, Clock::now());
-        router_.on_rate(elapsed < 0 || elapsed >= total ? 0 : sched.rate_at(elapsed));
+        const double rate = elapsed < 0 || elapsed >= total ? 0 : sched.rate_at(elapsed);
+        for (auto* router : routers_) router->on_rate(rate / routers_.size());
       };
       update_probe_rate();
 
@@ -299,6 +302,10 @@ namespace wg {
       std::mt19937_64 rng(lb::derive_seed(cfg_.seed, lb::seed_stream::kArrivals));
       std::exponential_distribution<double> gap(max_rate);
       std::uniform_real_distribution<double> u01(0.0, 1.0);
+      // Marking a Poisson stream independently produces independent logical
+      // client streams without adding a dispatcher or connection per client.
+      std::mt19937_64 clients(lb::derive_seed(cfg_.seed, lb::seed_stream::kLogicalClients));
+      std::uniform_int_distribution<size_t> client(0, routers_.size() - 1);
       CostDistribution costs(cfg_.cost_mean, cfg_.cost_sd, 1,
                              lb::derive_seed(cfg_.seed, lb::seed_stream::kCosts));
 
@@ -327,11 +334,12 @@ namespace wg {
         // Use the scheduled arrival, not today's dispatch time: a late client
         // must not move old requests into the next policy's measurements.
         while (phase < cfg_.policy_phases.size() && cfg_.policy_phases[phase].start_s <= at) {
-          router_.set_policy(cfg_.policy_phases[phase].policy);
+          for (auto* router : routers_) router->set_policy(cfg_.policy_phases[phase].policy);
           update_probe_rate();
           ++phase;
         }
-        dispatch_one(start, due, costs.sample());
+        const size_t owner = routers_.size() == 1 ? 0 : client(clients);
+        dispatch_one(start, due, costs.sample(), owner);
         at = next_arrival();
       }
       // Hold until the schedule's end so duration/achieved_qps cover all of it.
@@ -339,12 +347,16 @@ namespace wg {
         update_probe_rate();
         std::this_thread::sleep_until(std::min(end, Clock::now() + kMaxSleep));
       }
-      if (router_.config().yarp_poll_ms == 0) router_.on_rate(0);
+      if (router_.config().yarp_poll_ms == 0)
+        for (auto* router : routers_) router->on_rate(0);
     }
 
-    void Run::dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost) {
+    void Run::dispatch_one(TimePoint start, TimePoint scheduled, uint64_t cost, size_t logical_client) {
+      auto& router = *routers_[logical_client];
       TimePoint dispatched = Clock::now();
-      int s = dispatched < scheduled + cfg_.request_timeout ? router_.route() : -1;
+      lb::SelectionInfo selection;
+      int s = dispatched < scheduled + cfg_.request_timeout
+          ? router.route(cfg_.routing_diagnostics ? &selection : nullptr) : -1;
       std::vector<Completion> done;
       {
         std::lock_guard<std::mutex> lk(mu_);
@@ -355,24 +367,27 @@ namespace wg {
         rec.scheduled_us = std::chrono::duration_cast<std::chrono::microseconds>(scheduled - start).count();
         rec.server = (s >= 0 && static_cast<size_t>(s) < conns_.size()) ? s : -1;
         rec.cost = cost;
-        rec.policy = router_.policy_name();
+        rec.policy = router.policy_name();
+        rec.logical_client = cfg_.logical_client_offset + static_cast<int>(logical_client);
+        rec.selection = std::move(selection);
         rec.dispatch_us = std::chrono::duration_cast<std::chrono::microseconds>(dispatched - start).count();
         rec.status = dispatched >= scheduled + cfg_.request_timeout ? kStatusTimeout : kStatusDropped;
         rec.latency_us = rec.status == kStatusTimeout ? us_between(scheduled, now) : 0;
-        records_.push_back(rec);
-        if (rec.server < 0) return;
+        records_.push_back(std::move(rec));
+        const auto& record = records_.back();
+        if (record.server < 0) return;
 
         ServerConn& c = conns_[s];
         if (max_outstanding_ && c.pending.size() >= max_outstanding_) return;   // dropped
 
         // on_send under mu_ guarantees it precedes this request's on_complete.
-        router_.on_send(s);
+        router.on_send(s);
         if (!c.conn) {
           // Connection is down: fail fast so the router sees the error now.
           RequestRecord& r = records_[idx];
           r.status = kStatusError;
           r.latency_us = us_between(scheduled, now);
-          done.push_back({s, r.latency_us, false, 0, 0, 0, r.policy});
+          done.push_back({s, r.latency_us, false, 0, 0, 0, r.policy, logical_client});
           connect_cv_.notify_all();
         } else {
           records_[idx].status = kStatusError;   // overwritten on completion
@@ -531,7 +546,8 @@ namespace wg {
       r.rpc_us = us_between(it->second.dispatched, now);
       done.push_back({static_cast<int>(s), r.latency_us, status == kStatusOk,
                      r.rpc_us, static_cast<double>(r.server_latency_us),
-                     static_cast<double>(r.service_time_us), r.policy});
+                     static_cast<double>(r.service_time_us), r.policy,
+                     static_cast<size_t>(r.logical_client - cfg_.logical_client_offset)});
       c.pending.erase(it);
       --total_pending_;
     }
@@ -639,7 +655,8 @@ namespace wg {
 
     void Run::finish(const std::vector<Completion>& done) {
       for (const auto& d : done)
-        router_.on_complete(d.server, d.latency_us, d.ok, d.rpc_us, d.server_us, d.service_us, d.policy);
+        routers_[d.logical_client]->on_complete(
+            d.server, d.latency_us, d.ok, d.rpc_us, d.server_us, d.service_us, d.policy);
     }
 
     void Run::wake() {
@@ -652,8 +669,23 @@ namespace wg {
 
   Generator::Generator(GeneratorConfig cfg, lb::Router& router,
                        std::shared_ptr<transport::Transport> transport)
-      : cfg_(std::move(cfg)), router_(router), transport_(std::move(transport)) {
+      : Generator(std::move(cfg), std::vector<lb::Router*>{&router}, std::move(transport)) {}
+
+  Generator::Generator(GeneratorConfig cfg, std::vector<lb::Router*> routers,
+                       std::shared_ptr<transport::Transport> transport)
+      : cfg_(std::move(cfg)), routers_(std::move(routers)), transport_(std::move(transport)) {
     if (!transport_) throw std::invalid_argument("Generator: null transport");
+    if (routers_.empty()) throw std::invalid_argument("Generator: no logical clients");
+    for (const auto* router : routers_) {
+      if (!router || router->servers().size() != routers_.front()->servers().size())
+        throw std::invalid_argument("Generator: logical clients must use the same servers");
+      for (size_t s = 0; s < router->servers().size(); ++s) {
+        const auto& a = router->servers()[s].endpoint;
+        const auto& b = routers_.front()->servers()[s].endpoint;
+        if (a.host != b.host || a.port != b.port)
+          throw std::invalid_argument("Generator: logical clients must use the same endpoints");
+      }
+    }
     if (cfg_.request_timeout <= Duration::zero()) {
       throw std::invalid_argument("Generator: request_timeout must be positive");
     }
@@ -664,7 +696,7 @@ namespace wg {
   Summary Generator::run() {
     Summary s;
     {
-      Run r(cfg_, router_, transport_, records_, stop_);
+      Run r(cfg_, routers_, transport_, records_, stop_);
       s = r.execute();
     }
     if (!cfg_.out_csv.empty() && !write_csv(cfg_.out_csv, records_)) {
@@ -713,13 +745,21 @@ namespace wg {
     std::ofstream out(path);
     if (!out) return false;
     out << "id,scheduled_us,server,cost,latency_us,status,policy,dispatch_us,rpc_us,"
-           "server_latency_us,service_time_us,rif_at_admission\n";
+           "server_latency_us,service_time_us,rif_at_admission,logical_client,"
+           "local_rif,minimum_ties,previous_server,candidate_counts\n";
     out << std::fixed << std::setprecision(1);
     for (const auto& r : records) {
       out << r.id << ',' << r.scheduled_us << ',' << r.server << ',' << r.cost << ','
           << r.latency_us << ',' << static_cast<unsigned>(r.status) << ',' << r.policy << ','
           << r.dispatch_us << ',' << r.rpc_us << ',' << r.server_latency_us << ','
-          << r.service_time_us << ',' << r.rif_at_admission << '\n';
+          << r.service_time_us << ',' << r.rif_at_admission << ',' << r.logical_client << ','
+          << r.selection.local_rif << ',' << r.selection.minimum_ties << ','
+          << r.selection.previous_server << ',';
+      for (size_t i = 0; i < r.selection.candidates.size(); ++i) {
+        if (i) out << ';';
+        out << r.selection.candidates[i] << ':' << r.selection.counts[i];
+      }
+      out << '\n';
     }
     out.flush();
     return static_cast<bool>(out);

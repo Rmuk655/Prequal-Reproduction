@@ -96,7 +96,7 @@ namespace lb {
     void on_rate(double qps);
 
     // Server index to send the next query to, -1 if none.
-    int route();
+    int route(SelectionInfo* info = nullptr);
     // Must be paired 1:1 (on_complete also for errors/timeouts/connection failures).
     void on_send(int server);
     // Scheduled-arrival latency is for reporting. RPC/server/service timings

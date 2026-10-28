@@ -43,6 +43,10 @@ namespace {
       "  --out FILE             write one CSV row per request\n"
       "  --start-us N           shared absolute monotonic start (microseconds)\n"
       "  --policy-phases SPEC   timed policies, e.g. \"0:wrr,30:prequal\"\n"
+      "  --logical-clients N    independent routing states in this process (default 1)\n"
+      "                         --qps/--ramp is the total rate for this process\n"
+      "  --logical-client-offset N  first logical client ID (default 0)\n"
+      "  --routing-diagnostics BOOL  record selected counts and tie candidates (default false)\n"
       "\n"
       "Load balancer:\n"
       "  --policy NAME          one of: POLICIES (default prequal)\n"
@@ -83,6 +87,7 @@ namespace {
       "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
       "cooldown_ms", "wrr_dynamic", "wrr_weight_mode", "start_us", "policy_phases",
       "linear_alpha_us", "linear_lambda", "num_clients", "c3_beta", "yarp_poll_ms",
+      "logical_clients", "logical_client_offset", "routing_diagnostics",
   };
 
   std::string usage() {
@@ -132,6 +137,7 @@ namespace {
     std::vector<lb::ServerInfo> servers;
     lb::RouterConfig router;
     wg::GeneratorConfig gen;
+    int logical_clients = 1;
   };
 
   // Throws std::exception with a user-facing message on any bad input.
@@ -186,6 +192,13 @@ namespace {
     o.gen.max_outstanding_per_server = static_cast<int>(cap);
 
     o.gen.out_csv = cfg.get_string("out", "");
+    const int64_t count = cfg.get_int("logical_clients", 1);
+    const int64_t offset = cfg.get_int("logical_client_offset", 0);
+    if (count < 1 || count > 10000 || offset < 0 || offset > 1000000 - count)
+      throw std::runtime_error("invalid logical client count/offset");
+    o.logical_clients = static_cast<int>(count);
+    o.gen.logical_client_offset = static_cast<int>(offset);
+    o.gen.routing_diagnostics = cfg.get_bool("routing_diagnostics", false);
     o.gen.start_us = cfg.get_int("start_us", 0);
     if (o.gen.start_us < 0 || o.gen.start_us > INT64_MAX / 1000)
       throw std::runtime_error("--start-us out of range");
@@ -244,15 +257,23 @@ int main(int argc, char* argv[]) {
   }
 
   std::shared_ptr<transport::Transport> transport = transport::make_tcp();
-  std::unique_ptr<lb::Router> router;
+  std::vector<std::unique_ptr<lb::Router>> owned_routers;
+  std::vector<lb::Router*> routers;
   try {
-    router = std::make_unique<lb::Router>(opts.servers, opts.router, transport);
+    for (int i = 0; i < opts.logical_clients; ++i) {
+      auto config = opts.router;
+      config.seed += 7919 * static_cast<uint64_t>(i);
+      config.probe.seed = config.seed;
+      owned_routers.push_back(std::make_unique<lb::Router>(opts.servers, config, transport));
+      routers.push_back(owned_routers.back().get());
+    }
   } catch (const std::exception& e) {
     std::cerr << "workload_generator: " << e.what() << "\n";
     return 2;
   }
 
-  std::cout << "policy=" << router->policy_name() << " servers=" << opts.servers.size()
+  std::cout << "policy=" << routers.front()->policy_name() << " servers=" << opts.servers.size()
+            << " logical_clients=" << opts.logical_clients
             << " duration=" << opts.gen.schedule.total_seconds() << "s"
             << " expected_requests=" << static_cast<uint64_t>(opts.gen.schedule.expected_requests())
             << " cost_mean=" << opts.gen.cost_mean << " cost_sd=" << opts.gen.cost_sd
@@ -260,14 +281,20 @@ int main(int argc, char* argv[]) {
 
   int rc = 0;
   try {
-    wg::Generator gen(opts.gen, *router, transport);
-    router->start();
+    wg::Generator gen(opts.gen, routers, transport);
+    for (auto* router : routers) router->start();
     g_generator.store(&gen);
     install_signal_handlers();
     wg::Summary s = gen.run();
     g_generator.store(nullptr);
-    router->stop();
-    const auto probes = router->probe_stats();
+    lb::ProbeStats probes;
+    for (auto* router : routers) {
+      router->stop();
+      const auto stats = router->probe_stats();
+      probes.sent += stats.sent;
+      probes.received += stats.received;
+      probes.failed += stats.failed;
+    }
     s.probes_sent = probes.sent;
     wg::print_summary(std::cout, s);
     std::cout << "probe_replies received=" << probes.received << " failed=" << probes.failed << "\n";
@@ -276,6 +303,6 @@ int main(int argc, char* argv[]) {
     std::cerr << "workload_generator: run failed: " << e.what() << "\n";
     rc = 1;
   }
-  router->stop();
+  for (auto* router : routers) router->stop();
   return rc;
 }

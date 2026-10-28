@@ -159,18 +159,24 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
 
 def execute_clients(args, directory, topology, processes, endpoints, phases, alpha_us, seed):
     start_us = time.monotonic_ns() // 1000 + 2_000_000
-    ramp = ",".join(
-        f'{p["end_s"] - p["start_s"]:.6f}s:{p["qps"] / args.clients:.9f}' for p in phases
-    )
     schedule = ",".join(f'{p["start_s"]:.6f}:{p["policy"]}' for p in phases)
     clients, commands = [], []
-    for i in range(args.clients):
+    process_count = args.client_processes or args.clients
+    offset = 0
+    for i in range(process_count):
+        logical = args.clients // process_count + (i < args.clients % process_count)
+        ramp = ",".join(
+            f'{p["end_s"] - p["start_s"]:.6f}s:{p["qps"] * logical / args.clients:.9f}'
+            for p in phases
+        )
         command = [
             ROOT / "build/workload-generator/workload_generator",
             "--servers", endpoints, "--policy", phases[0]["policy"], "--ramp", ramp,
             "--policy-phases", schedule, "--start-us", start_us,
             "--cost-mean", args.cost_mean, "--cost-sd", args.cost_sd,
-            "--seed", seed + 7919 * i, "--timeout-ms", 5000,
+            "--seed", seed + 7919 * offset, "--timeout-ms", 5000,
+            "--logical-clients", logical, "--logical-client-offset", offset,
+            "--routing-diagnostics", str(args.routing_diagnostics).lower(),
             "--max-outstanding", 0, "--unhealthy-after", 1_000_000_000,
             "--wrr-weight-mode", "cpu",
             "--pool-size", args.pool_size,
@@ -186,6 +192,7 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         child, actual = processes.launch(command, topology["client_cpus"], directory / f"client-{i}.log")
         clients.append(child)
         commands.append(actual)
+        offset += logical
     finish_by = time.monotonic() + phases[-1]["end_s"] + 30
     for i, child in enumerate(clients):
         remaining = finish_by - time.monotonic()
@@ -289,6 +296,8 @@ def run(args, calibration=None):
         raise ValueError("experiment numbers must be finite")
     if args.servers < 2 or args.clients < 1:
         raise ValueError("need at least two servers and one client")
+    if args.client_processes is not None and not 1 <= args.client_processes <= args.clients:
+        raise ValueError("client-processes must be in [1,clients]")
     if not 0 < args.allocation <= args.burst <= 1:
         raise ValueError("one pinned core per backend requires 0 < allocation <= burst <= 1")
     if args.phase_seconds <= args.warmup_seconds or args.warmup_seconds < 0:
@@ -426,6 +435,9 @@ def options(argv=None):
     parser.add_argument("--figure", choices=("smoke", "6", "7"), default="smoke")
     parser.add_argument("--servers", type=int, default=10)
     parser.add_argument("--clients", type=int, default=10)
+    parser.add_argument("--client-processes", type=int,
+                        help="host independent logical clients in this many processes (default: clients)")
+    parser.add_argument("--routing-diagnostics", action="store_true")
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--allocation", type=float, default=.25)
     parser.add_argument("--burst", type=float, default=1)

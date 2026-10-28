@@ -77,6 +77,28 @@ namespace {
 
 // ---------------------------------------------------------------- factory
 
+TEST(ll_selection_diagnostics_preserve_choices_and_observe_actual_candidates) {
+  for (const std::string name : {"least_loaded", "ll_po2c"}) {
+    Fixture fx(10);
+    auto plain = lb::make_policy(name, fx.deps);
+    auto observed = lb::make_policy(name, fx.deps);
+    int previous = -1;
+    for (int i = 0; i < 100; ++i) {
+      lb::SelectionInfo info;
+      const int chosen = observed->select_observed(&info);
+      CHECK_EQ(chosen, plain->select());
+      REQUIRE(!info.counts.empty());
+      CHECK_EQ(info.local_rif, *std::min_element(info.counts.begin(), info.counts.end()));
+      CHECK_EQ(info.minimum_ties, std::count(info.counts.begin(), info.counts.end(), info.local_rif));
+      CHECK_EQ(info.candidates.size(), name == "least_loaded" ? 10u : 2u);
+      if (name == "least_loaded") CHECK_EQ(info.previous_server, previous);
+      else CHECK(info.candidates[0] != info.candidates[1]);
+      previous = chosen;
+      fx.state.on_send(chosen);
+    }
+  }
+}
+
 TEST(factory_builds_every_policy) {
   std::vector<std::string> names = lb::policy_names();
   CHECK(names == (std::vector<std::string>{"random", "round_robin", "wrr", "least_loaded",
