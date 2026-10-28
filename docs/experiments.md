@@ -394,6 +394,71 @@ Finite random episodes can also differ from their stationary mean.
 `screen.csv`, the restart checkpoint and raw logs retain every attempted cell.
 Use `--resume` with the same committed implementation after interruption.
 
+The completed run in `results/antagonist-shape-sweep` took 5.408 hours:
+120 screening trials and 108 fresh-seed confirmation trials, all completed
+without request failures. All five shapes and both time scales were screened.
+The selected profiles were the two-second triangular ramp and ten-second
+exponential ON/OFF. Confirmation mean p99 values over seeds 601-603 are:
+
+| Policy | Ramp 70% / 90% (ms) | Exponential 70% / 90% (ms) |
+|---|---:|---:|
+| Random | 241.6 / 242.1 | 1709.3 / 2935.4 |
+| RR | 239.9 / 242.2 | 1763.7 / 2824.3 |
+| WRR | 240.6 / 240.9 | 1591.0 / 2715.7 |
+| LL | 235.5 / 232.3 | 506.8 / 495.5 |
+| LL-Po2C | 236.9 / 236.2 | 554.7 / 576.5 |
+| YARP, matched budget | 231.1 / 231.3 | 480.7 / 479.4 |
+| Linear | 225.6 / 221.4 | 392.5 / 380.5 |
+| C3 | 225.3 / 221.9 | 409.5 / 416.2 |
+| Prequal | 225.8 / 224.1 | 407.5 / 402.2 |
+
+Ramp interference compresses the policy differences; it does not produce the
+paper's ranking. Linear still has lower mean p99 than Prequal at both loads,
+and LL beats LL-Po2C in both held-out profiles. Three-seed means alone do not
+establish significance for the small ramp differences. Across all trials,
+sampled available capacity ranged from 3.186 to 3.338 allocations, versus
+3.3 expected, and actual work CPU ranged from .665 to .879 allocations.
+There were three failed probe attempts, one in confirmation; request failures
+were zero. Confirmation YARP/Prequal sent-probe ratios were .99946-1.00707.
+The checkpoint, capacity table, complete screening table and both held-out
+panels are preserved; unconfirmed shapes have screening evidence only.
+
+### Queued LL versus LL-Po2C client-count experiment
+
+After the current sweeps finish, compare LL and LL-Po2C with ten servers and
+10, 25, 50 and 100 independent logical clients. At each of the existing
+70% and 90% load levels, hold aggregate offered QPS constant across client
+counts and policies: each logical client receives aggregate QPS divided by
+the number of logical clients. Freeze one capacity calibration for the batch.
+Keep request sizes, ten workers/server, CPU placement, aggregate server
+capacity and the baseline exponential antagonist (severity eight, mean
+2 s ON / 8 s OFF) unchanged. Use matched server seeds and antagonist timelines
+across policies, with three independent repeats and 90-second measurement
+windows after ten-second warmup.
+
+Keep the client process count fixed at ten, sharing the existing client CPUs,
+by hosting independent logical clients within each process. Each logical
+client must own its policy, outstanding-request counters, tie-breaking state
+and random stream; completion and timeout updates must reach the originating
+logical client. Increasing logical clients must not increase total offered
+load or share load-balancer state.
+
+Preserve per-server request shares, successful throughput, p99 latency,
+timeouts and dispatch delay. Record timestamped routing decisions with logical
+client identity, selected server, local outstanding count and minimum-count
+ties. Count distinct clients choosing each server within 1, 5 and 10 ms bins
+to expose correlated choices. Pair selected-server local counts at dispatch
+with actual server RIF at admission; these are different observation times,
+not an instantaneous global-state comparison. Inspect cold-start, cyclic
+LL tie-breaking and LL-Po2C sampled-pair ties without changing either policy.
+Use existing request/response instrumentation where possible; diagnostics
+must not introduce decision-time probes or shared routing state.
+
+This is queued work, not an implemented driver or a completed result. It
+requires logical-client multiplexing and routing diagnostics after the
+running sweep's implementation freeze ends. Report client CPU and dispatch
+delay so generator saturation is not mistaken for a policy effect.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
