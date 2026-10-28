@@ -505,6 +505,38 @@ Report client CPU and dispatch delay so generator saturation is not mistaken
 for a policy effect. The default windows are 90 seconds of measurement after
 ten seconds of warmup; no results are claimed until the batch completes.
 
+The completed batch in `results/ll-client-count` contains all 48 trials,
+seeds 701-703, with zero request failures and zero selection-diagnostic
+violations. One frozen calibration gave nominal capacity 606.318 QPS
+(alpha 41.097 ms, 633 RIF-1 samples); offered QPS was therefore 424.423 or
+545.687 for every client count at the corresponding load. Do not compare
+absolute latencies directly with batches using a different calibration.
+
+| Logical clients | LL p99 70% / 90% (ms) | LL-Po2C p99 70% / 90% (ms) |
+|---|---:|---:|
+| 10 | 525.2 / 518.4 | 563.5 / 583.2 |
+| 25 | 692.1 / 688.1 | 624.7 / 731.0 |
+| 50 | 1198.1 / 1180.8 | 753.7 / 962.3 |
+| 100 | 2085.4 / 2082.8 | 911.1 / 1269.6 |
+
+These are three-seed mean p99 values. LL-Po2C overtakes LL at both loads with
+50/100 logical clients; at 25 clients the direction depends on load. The
+diagnostics identify an important implementation-specific contributor: every
+LL logical client initially selects server zero, and its existing
+circular-nearest tie rule increasingly concentrates traffic on servers zero
+and one as client-local counts become sparse. Their combined mean share rises
+from 31.1% at ten clients to 72.2% at 100; Po2C remains close to 10% per server.
+LL's selected local RIF p99 is zero at every client count, while actual
+admission RIF p99 grows from nine at ten clients to 82-89 at 100.
+
+The fraction of all one-millisecond server/time bins containing choices from
+at least two distinct clients grows from .128% to .366% for LL, versus .106%
+to .117% for Po2C. Client CPU stays below .10 logical-core equivalents and
+dispatch p99 stays below 0.46 ms. Thus generator saturation is not supported
+as the explanation here. These results concern the current LL tie rule and
+initialization, not a proof that every full-scan least-loaded implementation
+must lose as client count increases. Neither rule was modified for this batch.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
