@@ -160,6 +160,10 @@ TEST(write_csv_format) {
     recs[i].cost = 100 + i;
     recs[i].latency_us = 1.5;
     recs[i].status = static_cast<uint8_t>(i);
+    recs[i].selection.pool.selected_latency_us = 300;
+    recs[i].selection.pool.selected_latency_stale = true;
+    recs[i].selection.pool.latency_rif_fallback = false;
+    recs[i].selection.pool.selected_probe_age_us = 10000;
   }
   std::string path = temp_path();
   REQUIRE(wg::write_csv(path, recs));
@@ -172,9 +176,12 @@ TEST(write_csv_format) {
   CHECK_EQ(lines[0], std::string("id,scheduled_us,server,cost,latency_us,status,policy,"
                                "dispatch_us,rpc_us,server_latency_us,service_time_us,rif_at_admission,"
                                "logical_client,local_rif,minimum_ties,previous_server,candidate_counts,"
-                               "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot"));
+                               "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot,"
+                               "selected_latency_us,selected_latency_stale,latency_rif_fallback,"
+                               "selected_probe_age_us"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
   CHECK(lines[3].find(",1.5,2,") != std::string::npos);
+  CHECK(lines[3].find(",300.0,1,0,10000") != std::string::npos);
 
   CHECK(!wg::write_csv("/nonexistent/dir/out.csv", recs));
 }

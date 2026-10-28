@@ -86,6 +86,10 @@ namespace lb {
     size_t occupancy = 0;
     bool fallback = false;
     bool selected_hot = false;
+    double selected_latency_us = -1;
+    bool selected_latency_stale = false;
+    bool latency_rif_fallback = false;
+    int64_t selected_probe_age_us = -1;
   };
 
   // Paper eq. 1. Returns +infinity when the denominator is <= 0 or num_servers == 0.

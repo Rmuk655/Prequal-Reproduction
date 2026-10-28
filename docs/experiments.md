@@ -563,7 +563,7 @@ remain unchanged.
 Run the missing figures with:
 
 ```sh
-MPLBACKEND=Agg python -u -m experiments.supplemental --out results/supplemental
+MPLBACKEND=Agg python -u -m experiments.supplemental --out results/supplemental-corrected
 ```
 
 The batch has 48 settings and three seeds (801-803), or 144 measurement trials:
@@ -604,6 +604,36 @@ The plots show available-seed mean quantiles rather than pooled percentile
 estimates. Figure 9 includes both linear/log latency panels and a visible
 CPU-distribution heatmap; the inclusive variant is a separate labeled chart.
 No numerical or ranking agreement with the paper is assumed.
+
+The original `results/supplemental` batch was stopped after finding two
+measurement-model problems; `INVALIDATED.json` labels it diagnostic, not a
+validated reproduction. Do not resume it or overwrite its observations.
+The corrected driver explicitly enables `--retain-latency` and
+`--work-conserving`; both default off in the general runner so earlier
+workloads, including accepted Figure 6, remain reproducible.
+
+Retained latency is the last reported nearest-RIF median when the recent window
+is empty, or the last completed-query latency if no median has been reported.
+The server marks it stale on the wire. Before the first completion, a marked
+zero means unavailable: HCL uses RIF among cold candidates, and scored pool
+policies use RIF, rather than treating zero as a measured fast response.
+This explicitly chosen empty-window behavior is not specified by the paper.
+Request diagnostics record selected latency, its stale flag, probe age, and
+whether unavailable latency caused RIF fallback.
+
+Work-conserving pacing replaces fixed per-configured-worker shares with a
+shared CPU-time reservation clock. Idle workers no longer strand capacity.
+Measured CPU slices reserve aggregate wall time at the current available CPU
+rate; reservations do not accumulate idle credit. Work preceding reservations
+can burst by at most one small slice per active worker. The antagonist schedule
+and severity are unchanged, so this is still an approximation to OS isolation,
+not the original multicore testbed.
+
+The corrected CPU heatmap normalizes each column to sample percentages, uses a
+logarithmic frequency colorbar with a pale rare-sample color, reports repeat
+counts, and overlays separately labeled fast/slow mean CPU. Pending columns
+remain blank; black triangles identify settings with a measured CPU-target
+miss. Out-of-tolerance observations remain included and flagged.
 
 The driver saves progress after every pilot and trial. Resume with identical
 arguments plus `--resume` and the same committed source. Incomplete trial

@@ -88,7 +88,11 @@ namespace lb {
       return !is_hot(p, threshold, q_rif, inclusive);
     };
 
-    if (auto i = arg_best(probes, cold, better_cold)) return i;
+    const bool missing = std::any_of(probes.begin(), probes.end(), [&](const Probe& p) {
+      return cold(p) && p.latency_stale && p.latency_us == 0;
+    });
+    if (auto i = missing ? arg_best(probes, cold, better_hot)
+                         : arg_best(probes, cold, better_cold)) return i;
     // All hot (e.g. q_rif = 0, or all entries exceed history): lowest RIF.
     return arg_best(probes, [](const Probe&) { return true; }, better_hot);
   }
@@ -102,6 +106,9 @@ namespace lb {
     };
 
     if (auto i = arg_best(probes, hot, worse_hot)) return i;
+    if (std::any_of(probes.begin(), probes.end(), [](const Probe& p) {
+          return p.latency_stale && p.latency_us == 0;
+        })) return arg_best(probes, [](const Probe&) { return true; }, worse_hot);
     return arg_best(probes, [](const Probe&) { return true; }, worse_cold);
   }
 

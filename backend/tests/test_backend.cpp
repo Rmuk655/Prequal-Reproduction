@@ -5,6 +5,7 @@
 #include "work.h"
 
 #include <cmath>
+#include <thread>
 
 TEST(query_extended_wire_contract) {
   const auto f = wire::make_query_resp(42, wire::Status::OK, 987654, 7, 123456);
@@ -95,6 +96,57 @@ TEST(rif_samples_bounded_and_history_configurable) {
   CHECK_EQ(tracker.probe(now + std::chrono::milliseconds(501)).latency_us, 0u);
 }
 
+TEST(retained_latency_marks_empty_history_without_reporting_busy_server_as_fastest) {
+  backend::RifTracker tracker(std::chrono::milliseconds(100), true);
+  const auto now = backend::RifTracker::Clock::now();
+  CHECK(tracker.probe(now).latency_stale);
+  CHECK_EQ(tracker.probe(now).latency_us, 0u);
+  tracker.admit();
+  tracker.complete(1, 100, now);
+  tracker.admit();
+  tracker.complete(1, 300, now);
+  const auto fresh = tracker.probe(now);
+  CHECK_EQ(fresh.latency_us, 200u);
+  CHECK(!fresh.latency_stale);
+  tracker.admit();
+  const auto stale = tracker.probe(now + std::chrono::milliseconds(101));
+  CHECK_EQ(stale.rif, 1u);
+  CHECK_EQ(stale.latency_us, 200u);
+  CHECK(stale.latency_stale);
+  tracker.complete(1, 500, now + std::chrono::milliseconds(102));
+  const auto recovered = tracker.probe(now + std::chrono::milliseconds(102));
+  CHECK_EQ(recovered.latency_us, 500u);
+  CHECK(!recovered.latency_stale);
+}
+
+TEST(retained_latency_without_earlier_probe_uses_last_completion) {
+  backend::RifTracker tracker(std::chrono::milliseconds(100), true);
+  const auto now = backend::RifTracker::Clock::now();
+  tracker.admit();
+  tracker.complete(1, 300, now);
+  const auto stale = tracker.probe(now + std::chrono::milliseconds(101));
+  CHECK_EQ(stale.latency_us, 300u);
+  CHECK(stale.latency_stale);
+}
+
+TEST(stale_probe_wire_marker_roundtrips_and_rejects_malformed_extensions) {
+  wire::ProbeResp result;
+  auto frame = wire::make_probe_resp(1, 7, 300, true);
+  CHECK_EQ(frame.payload.size(), 13u);
+  REQUIRE(wire::decode_payload(frame.payload, result));
+  CHECK_EQ(result.rif, 7u);
+  CHECK_EQ(result.latency_us, 300u);
+  CHECK(result.latency_stale);
+  REQUIRE(wire::decode_payload(wire::make_probe_resp(1, 2, 100).payload, result));
+  CHECK(!result.latency_stale);
+  frame.payload.back() = 2;
+  CHECK(!wire::decode_payload(frame.payload, result));
+  frame.payload.back() = 0;
+  CHECK(!wire::decode_payload(frame.payload, result));
+  frame.payload.push_back(1);
+  CHECK(!wire::decode_payload(frame.payload, result));
+}
+
 TEST(embedded_antagonist_independent_capacity_intervals) {
   antagonist::Capacity off(.25, .5, 2, false, 1000, 7);
   CHECK_EQ(off.available(), .5);
@@ -124,6 +176,30 @@ TEST(real_work_cpu_budget_and_capacity_pacing) {
   CHECK(cpu_ns.load() >= 5000000);
   CHECK(wall_us >= 15000);
   CHECK(hash != 42);
+}
+
+TEST(aggregate_pacing_lends_idle_worker_capacity_without_exceeding_total_budget) {
+  antagonist::Capacity capacity(.25, .25, 10, false, 1000, 7);
+  backend::CpuPacer pacer;
+  std::atomic<uint64_t> cpu_ns{0};
+  uint64_t checkpoint = backend::thread_cpu_ns(), hash = 42;
+  const auto began = std::chrono::steady_clock::now();
+  backend::run_work(5000, capacity, cpu_ns, checkpoint, hash, &pacer);
+  const auto elapsed = std::chrono::steady_clock::now() - began;
+  CHECK(elapsed >= std::chrono::milliseconds(19));
+  CHECK(elapsed < std::chrono::milliseconds(150));
+  CHECK(cpu_ns.load() >= 5000000);
+
+  std::vector<std::thread> workers;
+  const auto concurrent_began = std::chrono::steady_clock::now();
+  const auto cpu_before = cpu_ns.load();
+  for (int i = 0; i < 10; ++i) workers.emplace_back([&, i] {
+    uint64_t check = backend::thread_cpu_ns(), state = i + 1;
+    backend::run_work(5000, capacity, cpu_ns, check, state, &pacer);
+  });
+  for (auto& worker : workers) worker.join();
+  CHECK(cpu_ns.load() - cpu_before >= 50000000);
+  CHECK(std::chrono::steady_clock::now() - concurrent_began >= std::chrono::milliseconds(190));
 }
 
 TEST(archived_antagonist_can_reduce_capacity_below_allocation) {

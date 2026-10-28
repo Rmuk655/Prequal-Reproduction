@@ -63,7 +63,7 @@ namespace wire {
   // Sanity cap so a corrupt length field can't make us allocate gigabytes.
   constexpr uint32_t kMaxPayload = 1u << 20;   // 1 MiB
 
-  // Exact payload sizes; decoders reject anything else.
+  // Payload sizes; ProbeResp also accepts a trailing stale marker (byte 1).
   constexpr size_t kQuerySize = 8;
   constexpr size_t kQueryRespSize = 21;
   constexpr size_t kProbeRespSize = 12;
@@ -98,6 +98,7 @@ namespace wire {
   struct ProbeResp {
     uint32_t rif = 0;                // backend's current requests-in-flight
     uint64_t latency_us = 0;         // median recent latency near the current RIF
+    bool latency_stale = false;     // retained estimate, or no estimate yet if latency is zero
   };
 
   struct HealthResp {
@@ -173,7 +174,8 @@ namespace wire {
   Frame make_query_resp(uint64_t request_id, Status status, uint64_t server_latency_us,
                         uint32_t rif = 0, uint64_t service = 0);
   Frame make_probe(uint64_t request_id);
-  Frame make_probe_resp(uint64_t request_id, uint32_t rif, uint64_t latency_us);
+  Frame make_probe_resp(uint64_t request_id, uint32_t rif, uint64_t latency_us,
+                        bool latency_stale = false);
   Frame make_health(uint64_t request_id);
   Frame make_health_resp(uint64_t request_id, bool healthy);
   Frame make_telemetry(uint64_t request_id);

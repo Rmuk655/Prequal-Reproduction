@@ -13,6 +13,7 @@ namespace lb {
     double latency_us = 0.0;          // backend's latency estimate at that RIF
     clock_utils::TimePoint received;  // receipt time (paper: avoids clock skew of send time)
     int uses = 0;                     // times this probe was used for a selection
+    bool latency_stale = false;
   };
 
 }

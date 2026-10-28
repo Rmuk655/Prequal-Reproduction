@@ -19,7 +19,8 @@ spec.loader.exec_module(runner)
 
 class RunnerTests(unittest.TestCase):
     def test_slow_servers_multiply_work_only_for_configured_backends(self):
-        args = runner.options(["--out", "unused", "--slow-servers", "5"])
+        args = runner.options(["--out", "unused", "--slow-servers", "5",
+                               "--retain-latency", "--work-conserving"])
         commands = []
 
         class Child:
@@ -36,6 +37,9 @@ class RunnerTests(unittest.TestCase):
             runner.start_servers(args, Path("unused"), {"server_cpus": list(range(10))}, Processes())
         self.assertEqual([c[c.index("--work-multiplier") + 1] for c in commands],
                          [1] * 5 + [2] * 5)
+        for command in commands:
+            self.assertEqual(command[command.index("--retain-latency") + 1], "true")
+            self.assertEqual(command[command.index("--work-conserving") + 1], "true")
 
     def test_logical_clients_share_processes_without_multiplying_offered_load(self):
         args = runner.options(["--out", "unused", "--clients", "25", "--client-processes", "10",

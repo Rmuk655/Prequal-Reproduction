@@ -58,6 +58,19 @@ TEST(hcl_select_empty_and_single) {
   CHECK_EQ(*i, 0u);
 }
 
+TEST(hcl_missing_startup_latency_uses_rif_until_measurements_exist) {
+  auto unknown = P(0, 10, 0);
+  unknown.latency_stale = true;
+  std::vector<lb::Probe> ps = {unknown, P(1, 1, 500), P(2, 2, 100)};
+  CHECK_EQ(*lb::hcl_select(ps, 1), 1u);
+  CHECK_EQ(*lb::hcl_worst(ps, 1), 0u);
+  ps[0].latency_us = 900;
+  CHECK_EQ(*lb::hcl_select(ps, 1), 2u);
+  // An unknown hot probe must not disable latency selection among measured cold probes.
+  ps[0].latency_us = 0;
+  CHECK_EQ(*lb::hcl_select(ps, .5, 2), 2u);
+}
+
 TEST(hcl_select_prefers_cold_low_latency) {
   // Sorted RIFs {1,2,3,10}; q=0.75 -> threshold 3; only RIF 10 is hot.
   std::vector<lb::Probe> ps = {P(0, 1, 500), P(1, 2, 100), P(2, 3, 300), P(3, 10, 50)};

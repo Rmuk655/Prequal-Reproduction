@@ -58,6 +58,27 @@ TEST(add_and_size_snapshot_clear) {
   CHECK(pool.snapshot().empty());
 }
 
+TEST(selection_reports_retained_latency_age_and_startup_fallback) {
+  auto params = unlimited_params();
+  params.q_rif = 1;
+  lb::ProbePool pool(params);
+  auto unknown = P(0, 10, 0, 0);
+  unknown.latency_stale = true;
+  pool.add(unknown);
+  auto measured = P(1, 1, 300, 0);
+  measured.latency_stale = true;
+  pool.add(measured);
+  lb::PoolSelection info;
+  CHECK_EQ(*pool.select(at(10), {}, true, &info), 1);
+  CHECK_EQ(info.selected_latency_us, 300);
+  CHECK(info.selected_latency_stale);
+  CHECK(info.latency_rif_fallback);
+  CHECK_EQ(info.selected_probe_age_us, 10000);
+  pool.set_scoring([](const lb::Probe& p) { return p.latency_us; });
+  CHECK_EQ(*pool.select(at(10), {}, true, &info), 1);
+  CHECK(info.latency_rif_fallback);
+}
+
 TEST(selection_observes_raw_history_threshold_without_changing_reuse) {
   auto params = unlimited_params();
   params.q_rif = .5;

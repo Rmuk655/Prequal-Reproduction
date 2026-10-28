@@ -83,6 +83,7 @@ namespace wire {
   void append_payload(std::vector<uint8_t>& out, const ProbeResp& m) {
     put_u32(out, m.rif);
     put_u64(out, m.latency_us);
+    if (m.latency_stale) put_u8(out, 1);
   }
 
   void append_payload(std::vector<uint8_t>& out, const HealthResp& m) {
@@ -132,9 +133,11 @@ namespace wire {
   }
 
   bool decode_payload(const std::vector<uint8_t>& in, ProbeResp& out) {
-    if (in.size() != kProbeRespSize) return false;
+    if (in.size() != kProbeRespSize &&
+        (in.size() != kProbeRespSize + 1 || in[kProbeRespSize] != 1)) return false;
     out.rif = get_u32(in.data());
     out.latency_us = get_u64(in.data() + 4);
+    out.latency_stale = in.size() == kProbeRespSize + 1;
     return true;
   }
 
@@ -213,8 +216,10 @@ namespace wire {
 
   Frame make_probe(uint64_t request_id) { return make_frame(MsgType::PROBE, request_id); }
 
-  Frame make_probe_resp(uint64_t request_id, uint32_t rif, uint64_t latency_us) {
-    return make_frame(MsgType::PROBE_RESP, request_id, encode_payload(ProbeResp{rif, latency_us}));
+  Frame make_probe_resp(uint64_t request_id, uint32_t rif, uint64_t latency_us,
+                        bool latency_stale) {
+    return make_frame(MsgType::PROBE_RESP, request_id,
+                      encode_payload(ProbeResp{rif, latency_us, latency_stale}));
   }
 
   Frame make_health(uint64_t request_id) { return make_frame(MsgType::HEALTH, request_id); }

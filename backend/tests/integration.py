@@ -46,7 +46,7 @@ def wait_for(predicate, timeout=8):
     raise AssertionError("condition timed out")
 
 
-def run(binary, directory, antagonist, multiplier=1):
+def run(binary, directory, antagonist, multiplier=1, corrected=False):
     metrics = Path(directory) / ("backend_test_%d_%s_%d.csv" % (os.getpid(), antagonist, multiplier))
     process = None
     sockets = []
@@ -58,6 +58,8 @@ def run(binary, directory, antagonist, multiplier=1):
              "--antagonist-period-ms", "1000", "--antagonist-on-ms", "20",
              "--antagonist-off-ms", "40", "--seed", "17",
              "--work-multiplier", str(multiplier),
+             "--retain-latency", str(corrected).lower(),
+             "--work-conserving", str(corrected).lower(),
              "--metrics", str(metrics)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         with selectors.DefaultSelector() as selector:
@@ -85,7 +87,10 @@ def run(binary, directory, antagonist, multiplier=1):
         began = time.monotonic()
         kind, ident, payload = receive(a)
         assert (kind, ident) == (4, 99), (kind, ident)
-        assert struct.unpack("!IQ", payload)[0] == 3
+        assert struct.unpack("!IQ", payload[:12])[0] == 3
+        if corrected:
+            assert len(payload) == 13 and payload[12] == 1
+            assert struct.unpack("!IQ", payload[:12])[1] == 0
         assert time.monotonic() - began < .2, "probe waited for CPU work"
         # A client timeout/reset must not remove already admitted work.
         b.settimeout(.01)
@@ -112,6 +117,13 @@ def run(binary, directory, antagonist, multiplier=1):
         assert t[2] >= t[1] * 2, "capacity pacing did not sleep"
         control.sendall(frame(3, 44))
         assert receive(control)[0:2] == (4, 44)
+        if corrected:
+            time.sleep(.15)
+            control.sendall(frame(3, 45))
+            kind, ident, payload = receive(control)
+            assert (kind, ident) == (4, 45)
+            assert len(payload) == 13 and payload[12] == 1
+            assert struct.unpack("!IQ", payload[:12])[1] > 0, "expired history became zero latency"
         # Exercise closed-reader reaping rather than retaining every connection.
         for _ in range(40):
             c = connect()
@@ -177,3 +189,4 @@ if __name__ == "__main__":
     for enabled in (False, True):
         run(sys.argv[1], sys.argv[2], enabled)
     run(sys.argv[1], sys.argv[2], False, multiplier=2)
+    run(sys.argv[1], sys.argv[2], False, corrected=True)

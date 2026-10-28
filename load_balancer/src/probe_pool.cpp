@@ -83,6 +83,9 @@ namespace lb {
                    : hcl_select(probes, params_.q_rif, threshold, params_.hcl_inclusive);
     }
     if (probes.empty()) return std::nullopt;
+    if (std::any_of(probes.begin(), probes.end(), [](const Probe& p) {
+          return p.latency_stale && p.latency_us == 0;
+        })) return worst ? hcl_worst(probes, 0) : hcl_select(probes, 0);
     size_t best = 0;
     double value = score_(probes[0]);
     for (size_t i = 1; i < probes.size(); ++i) {
@@ -156,9 +159,18 @@ namespace lb {
     if (!pick) return std::nullopt;
     const size_t idx = where[*pick];
     const int server = entries_[idx].probe.server;
-    if (observation)
+    if (observation) {
       observation->selected_hot = is_hot(cand[*pick], observed_limit, params_.q_rif,
                                           params_.hcl_inclusive);
+      observation->selected_latency_us = cand[*pick].latency_us;
+      observation->selected_latency_stale = cand[*pick].latency_stale;
+      observation->selected_probe_age_us = std::chrono::duration_cast<std::chrono::microseconds>(
+          now - cand[*pick].received).count();
+      observation->latency_rif_fallback = std::any_of(cand.begin(), cand.end(), [&](const Probe& p) {
+        return p.latency_stale && p.latency_us == 0 &&
+               (score_ || !is_hot(p, observed_limit, params_.q_rif, params_.hcl_inclusive));
+      });
+    }
 
     if (!defer) consume_locked(server, idx);
     return server;

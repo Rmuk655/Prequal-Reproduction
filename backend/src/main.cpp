@@ -42,6 +42,7 @@ struct Options {
   double antagonist_multiplier = 0;  // 0 keeps the protected allocation floor
   std::string antagonist_pattern = "exponential";
   bool antagonist = false;
+  bool retain_latency = false, work_conserving = false;
   uint64_t period_ms = 1000, on_ms = 1000, off_ms = 1000, seed = 1, history_ms = 100;
 };
 
@@ -49,7 +50,7 @@ Options options(const config::Config& cfg) {
   const std::set<std::string> known = {"host", "port", "workers", "allocation", "burst",
       "antagonist", "antagonist_period_ms", "antagonist_on_ms", "antagonist_off_ms",
       "antagonist_multiplier", "antagonist_pattern", "seed", "metrics", "history_ms",
-      "work_multiplier", "config", "help"};
+      "work_multiplier", "retain_latency", "work_conserving", "config", "help"};
   for (const auto& entry : cfg.values())
     if (!known.count(entry.first)) throw std::runtime_error("unknown option: " + entry.first);
   Options o;
@@ -87,6 +88,8 @@ Options options(const config::Config& cfg) {
   if (o.antagonist_multiplier > 0 && o.burst / o.antagonist_multiplier / o.workers < 0.000001)
     throw std::runtime_error("antagonist constrained capacity/workers must be >= 0.000001");
   o.antagonist = cfg.get_bool("antagonist", false);
+  o.retain_latency = cfg.get_bool("retain-latency", false);
+  o.work_conserving = cfg.get_bool("work-conserving", false);
   o.period_ms = period;
   o.on_ms = on_ms;
   o.off_ms = off_ms;
@@ -136,7 +139,7 @@ class Server {
       : options_(o), capacity_(o.allocation, o.burst, o.workers, o.antagonist,
                                o.period_ms, o.seed, o.on_ms, o.off_ms, o.antagonist_multiplier,
                                o.antagonist_pattern),
-        tracker_(std::chrono::milliseconds(o.history_ms)) {}
+        tracker_(std::chrono::milliseconds(o.history_ms), o.retain_latency) {}
   ~Server() { stop(); }
 
   void run() {
@@ -202,6 +205,7 @@ class Server {
   Clock::time_point start_ = Clock::now();
   antagonist::Capacity capacity_;
   backend::RifTracker tracker_;
+  backend::CpuPacer pacer_;
   // Lifetime totals: completed work and actual CPU time from worker threads only.
   std::atomic<uint64_t> completed_{0}, cpu_ns_{0};
   std::unique_ptr<transport::Listener> listener_;
@@ -246,7 +250,7 @@ class Server {
       } else if (frame.type == wire::MsgType::PROBE && frame.payload.empty()) {
         // The reader answers directly; a probe never joins the work queue or RIF.
         const auto p = tracker_.probe();
-        client->send(wire::make_probe_resp(frame.request_id, p.rif, p.latency_us));
+        client->send(wire::make_probe_resp(frame.request_id, p.rif, p.latency_us, p.latency_stale));
       } else if (frame.type == wire::MsgType::HEALTH && frame.payload.empty()) {
         client->send(wire::make_health_resp(frame.request_id, true));
       } else if (frame.type == wire::MsgType::TELEMETRY && frame.payload.empty()) {
@@ -271,7 +275,8 @@ class Server {
         queue_.pop_front();
       }
       const auto began = Clock::now();
-      backend::run_work(job.cost, capacity_, cpu_ns_, checkpoint, hash);
+      backend::run_work(job.cost, capacity_, cpu_ns_, checkpoint, hash,
+                        options_.work_conserving ? &pacer_ : nullptr);
       const auto end = Clock::now();
       // Both include pacing sleeps; only application latency includes queue waiting.
       const auto latency = micros(end - job.admitted), service = micros(end - began);
@@ -330,6 +335,7 @@ int main(int argc, char** argv) {
                    "[--antagonist-multiplier 0 (floor) or >=1 (burst/multiplier)] "
                    "[--antagonist-pattern exponential|periodic|taper|ramp|poisson] "
                    "[--work-multiplier 1 (slow servers use 2)] "
+                   "[--retain-latency true --work-conserving true] "
                    "--seed 1 --history-ms 100 --metrics backend.csv\n"
                    "Also accepts --key=value and --config PATH (key=value file).\n";
       return 0;

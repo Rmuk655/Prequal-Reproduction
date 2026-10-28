@@ -37,7 +37,7 @@ must treat the stream as corrupt and close the connection.
 | 1     | `QUERY`       | client -> backend | 8            | `uint64 cost`                             |
 | 2     | `QUERY_RESP`  | backend -> client | 21           | `uint8 status`, `uint64 server_latency_us`, `uint32 rif_at_admission`, `uint64 service_time_us` |
 | 3     | `PROBE`       | client -> backend | 0            | (empty)                                   |
-| 4     | `PROBE_RESP`  | backend -> client | 12           | `uint32 rif`, `uint64 latency_us`         |
+| 4     | `PROBE_RESP`  | backend -> client | 12 or 13     | `uint32 rif`, `uint64 latency_us`, optional stale marker `1` |
 | 5     | `HEALTH`      | client -> backend | 0            | (empty)                                   |
 | 6     | `HEALTH_RESP` | backend -> client | 1            | `uint8 healthy` (0 or 1)                  |
 | 7     | `TELEMETRY`   | client -> backend | 0            | (empty)                                   |
@@ -86,6 +86,14 @@ Prequal's load signals (paper §4, "Load signals"):
   returns its median. Equidistant buckets are pooled; an even-sized median is
   the integer midpoint. At idle the target bucket is RIF 1, so a recently idle
   backend can still report a nonzero estimate. Without recent samples it is `0`.
+  This is the historical default. With `--retain-latency true`, an empty window
+  instead retains the last reported median (or the last completed query latency
+  if no median has been reported). Such replies append byte `1`, explicitly
+  marking the estimate stale. Before any completion, the marked estimate is
+  zero/unavailable; HCL uses RIF among cold candidates if any lacks an estimate,
+  rather than ranking unavailable latency as fastest. Scored pool policies also
+  fall back to RIF while a candidate has a marked unavailable estimate.
+  Fresh and historical replies remain 12 bytes; the only valid 13th byte is `1`.
 
 Probe replies should be cheap and immediate, and must not wait behind queued
 queries: the client times probes out after `probe_timeout_ms` (default 50 ms)

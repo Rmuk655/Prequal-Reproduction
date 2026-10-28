@@ -10,8 +10,9 @@ namespace backend {
 class RifTracker {
  public:
   using Clock = std::chrono::steady_clock;
-  explicit RifTracker(std::chrono::milliseconds history = std::chrono::milliseconds(100))
-      : history_(history) {}
+  explicit RifTracker(std::chrono::milliseconds history = std::chrono::milliseconds(100),
+                      bool retain_latency = false)
+      : history_(history), retain_latency_(retain_latency) {}
   // Count this query before it waits in the queue; return the count including it.
   uint32_t admit();
   // Call once when work finishes, even if its client has disconnected.
@@ -27,5 +28,7 @@ class RifTracker {
   uint32_t rif_ = 0;
   Clock::duration history_;
   std::deque<Sample> samples_;
+  bool retain_latency_;
+  uint64_t last_estimate_ = 0, last_completion_ = 0;
 };
 }

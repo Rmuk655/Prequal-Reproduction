@@ -72,7 +72,15 @@ def summarize(manifest):
         "selected_hot_fraction": sum(int(r["selected_hot"]) for r in observed) / len(observed),
         "infinite_limit_fraction": sum(int(r["infinite_limit"]) for r in observed) / len(observed),
         "mean_pool_occupancy": statistics.mean(int(r["pool_occupancy"]) for r in observed),
+        "selected_latency_stale_fraction": statistics.mean(int(r["selected_latency_stale"]) for r in observed),
+        "latency_rif_fallback_fraction": statistics.mean(int(r["latency_rif_fallback"]) for r in observed),
     }
+    slow = manifest["settings"].get("slow_servers", 0)
+    if slow:
+        split = len(cpu) - slow
+        result["fast_cpu_percent"] = 100 * statistics.mean(cpu[:split])
+        result["slow_cpu_percent"] = 100 * statistics.mean(cpu[split:])
+        result["fast_request_fraction"] = statistics.mean(int(r["server"]) < split for r in records)
     for label, q in analysis.QUANTILES.items():
         result[f"rif_{label}"] = analysis.percentile(rifs, q)
         result[f"limit_{label}"] = analysis.percentile(limits, q) if limits else None
@@ -138,9 +146,20 @@ def write_reports(output, state):
     runner.write_manifest(output / "supplemental.json", state)
 
 
+def cpu_frequencies(group, steps, maximum):
+    import numpy as np
+    counts = np.zeros((maximum // 5, steps))
+    for cell in group:
+        for row in cell["histograms"]:
+            if row["signal"] == "cpu_percent_bin":
+                counts[int(row["value"]) // 5, cell["profile"]["step"]] += int(row["count"])
+    totals = counts.sum(axis=0)
+    return np.divide(counts * 100, totals, out=np.zeros_like(counts), where=totals > 0)
+
+
 def plot(output, state):
     import matplotlib.pyplot as plt
-    from matplotlib.colors import LinearSegmentedColormap
+    from matplotlib.colors import LinearSegmentedColormap, LogNorm
     colors = {"p50": "#4488cc", "p90": "#55aa44", "p99": "#ee4444", "p999": "#aa55bb"}
     for figure in state["settings"]["figures"]:
         variants = (False, True) if figure == "9" else (False,)
@@ -185,11 +204,21 @@ def plot(output, state):
                             hist[c["profile"]["step"], int(row["value"])] += int(row["count"])
                 maximum = max(250, math.ceil((max((value for _, value in hist), default=0) + 5) / 50) * 50)
                 import numpy as np
-                image = np.array([[hist[i, value] for i in range(len(settings))]
-                                  for value in range(0, maximum, 5)])
-                cmap = LinearSegmentedColormap.from_list("cpu_counts", ["#ffdd00", "#ff9900", "#ee3300", "#990000"])
-                axes[3].imshow(np.ma.masked_equal(image, 0), origin="lower", aspect="auto",
-                               extent=(.5, len(settings) + .5, 0, maximum), cmap=cmap)
+                image = cpu_frequencies(group, len(settings), maximum)
+                cmap = LinearSegmentedColormap.from_list(
+                    "cpu_frequency", ["#fffbea", "#ffdd00", "#ff9900", "#ee3300", "#990000"])
+                heatmap = axes[3].imshow(
+                    np.ma.masked_equal(image, 0), origin="lower", aspect="auto",
+                    extent=(.5, len(settings) + .5, 0, maximum), cmap=cmap,
+                    norm=LogNorm(vmin=.01, vmax=100))
+                for cohort, color in (("fast", "#2266bb"), ("slow", "#882299")):
+                    axes[3].plot(steps, points(cohort + "_cpu_percent"), color=color,
+                                 marker=".", label=cohort + " mean")
+                axes[3].legend(frameon=False, loc="upper left", fontsize=8)
+                invalid = sorted({c["profile"]["step"] + 1 for c in group
+                                  if not c["summary"]["cpu_target_met"]})
+                axes[3].scatter(invalid, [maximum * .97] * len(invalid), marker="v",
+                                color="black", s=18)
                 axes[3].set_ylabel("CPU (% of allocation)")
                 rif_ax.annotate("infinite limit at Q=1", (1, 1), xycoords="axes fraction",
                                 ha="right", va="bottom", fontsize=8)
@@ -197,12 +226,20 @@ def plot(output, state):
                       [f"{p['q_rif']:.3g}" for p in settings] if figure == "9" else
                       [f"{p['linear_lambda']:.3f}" for p in settings])
             axes[-1].set_xticks(steps, labels, rotation=45 if figure == "9" else 0)
+            if figure == "9":
+                labels = [label + "\n" + (f"n={sum(c['profile']['step'] == p['step'] for c in group)}")
+                          for label, p in zip(labels, settings)]
+                axes[-1].set_xticks(steps, labels, rotation=45)
             axes[-1].set_xlabel({"8": "Probes / query", "9": "Q_RIF", "10": "Coefficient of RIF"}[figure])
             rejected = sum(not c["summary"]["cpu_target_met"] for c in group)
             fig.suptitle(f"Figure {figure} - {len(group)} independent trials, not a continuous ramp"
                          + ("; >= sensitivity" if inclusive else "")
                          + (f"; {rejected} trials outside CPU tolerance" if rejected else ""), fontsize=11)
-            fig.tight_layout()
+            fig.tight_layout(rect=(0, 0, .90 if figure == "9" else 1, 1))
+            if figure == "9":
+                position = axes[3].get_position()
+                color_ax = fig.add_axes([.91, position.y0, .012, position.height])
+                fig.colorbar(heatmap, cax=color_ax, label="Samples per 5%-CPU bin (%)")
             analysis.save_plot(fig, output, f"figure{figure}" + ("-inclusive" if inclusive else ""))
             plt.close(fig)
 
@@ -245,6 +282,7 @@ def main(argv=None):
     base = runner.options(["--config", str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"),
                            "--out", str(output), "--routing-diagnostics"])
     base.clients = base.servers = base.workers = 10
+    base.retain_latency = base.work_conserving = True
     base.antagonist_pattern, base.antagonist_multiplier = "exponential", 8
     base.antagonist_on_ms, base.antagonist_off_ms = 2000, 8000
     selected = [p for p in profiles() if p["figure"] in args.figures]

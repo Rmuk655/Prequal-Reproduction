@@ -747,7 +747,8 @@ namespace wg {
     out << "id,scheduled_us,server,cost,latency_us,status,policy,dispatch_us,rpc_us,"
            "server_latency_us,service_time_us,rif_at_admission,logical_client,"
            "local_rif,minimum_ties,previous_server,candidate_counts,"
-           "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot\n";
+           "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot,"
+           "selected_latency_us,selected_latency_stale,latency_rif_fallback,selected_probe_age_us\n";
     out << std::fixed << std::setprecision(1);
     for (const auto& r : records) {
       out << r.id << ',' << r.scheduled_us << ',' << r.server << ',' << r.cost << ','
@@ -762,7 +763,9 @@ namespace wg {
       }
       out << ',' << r.selection.pool.rif_limit << ',' << r.selection.pool.infinite_limit << ','
           << r.selection.pool.occupancy << ',' << r.selection.pool.fallback << ','
-          << r.selection.pool.selected_hot << '\n';
+          << r.selection.pool.selected_hot << ',' << r.selection.pool.selected_latency_us << ','
+          << r.selection.pool.selected_latency_stale << ',' << r.selection.pool.latency_rif_fallback
+          << ',' << r.selection.pool.selected_probe_age_us << '\n';
     }
     out.flush();
     return static_cast<bool>(out);

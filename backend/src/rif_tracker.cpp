@@ -22,6 +22,7 @@ void RifTracker::complete(uint32_t admission_rif, uint64_t latency_us, Clock::ti
   std::lock_guard<std::mutex> lock(mutex_);
   --rif_;
   samples_.push_back({admission_rif, latency_us, now});
+  last_completion_ = latency_us;
   expire(now);
 }
 
@@ -38,10 +39,14 @@ wire::ProbeResp RifTracker::probe(Clock::time_point now) {
     if (d < distance) { distance = d; latencies.clear(); }
     if (d == distance) latencies.push_back(sample.latency);
   }
-  if (latencies.empty()) return {rif_, 0};
+  if (latencies.empty()) {
+    if (!retain_latency_) return {rif_, 0};
+    return {rif_, last_estimate_ ? last_estimate_ : last_completion_, true};
+  }
   std::sort(latencies.begin(), latencies.end());
   const auto n = latencies.size();
   const uint64_t low = latencies[(n - 1) / 2], high = latencies[n / 2];
-  return {rif_, low + (high - low) / 2};
+  last_estimate_ = low + (high - low) / 2;
+  return {rif_, last_estimate_};
 }
 }

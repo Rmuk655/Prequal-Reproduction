@@ -33,7 +33,9 @@ class SweepTests(unittest.TestCase):
         records = [{"scheduled_us": i * 100000, "status": 2 if i == 3 else 0,
                     "latency_us": 1000, "local_rif": 0, "rif_limit": 3 if i < 3 else -1,
                     "infinite_limit": int(i == 3), "pool_fallback": 0,
-                    "selected_hot": 0, "pool_occupancy": 4} for i in (1, 2, 3)]
+                    "selected_hot": 0, "pool_occupancy": 4,
+                    "selected_latency_stale": int(i == 2),
+                    "latency_rif_fallback": int(i == 3)} for i in (1, 2, 3)]
         with tempfile.TemporaryDirectory() as directory:
             with (Path(directory) / "server-0.csv").open("w") as stream:
                 stream.write("elapsed_us,cpu_us,rif\n0,0,1\n1000000,200000,7\n2000000,400000,9\n")
@@ -48,7 +50,17 @@ class SweepTests(unittest.TestCase):
         self.assertEqual(summary["rif_p99"], 9)
         self.assertEqual(summary["p99_us"], 5000000)
         self.assertAlmostEqual(summary["infinite_limit_fraction"], 1 / 3)
+        self.assertAlmostEqual(summary["selected_latency_stale_fraction"], 1 / 3)
+        self.assertAlmostEqual(summary["latency_rif_fallback_fraction"], 1 / 3)
         self.assertIn({"signal": "infinite_limit", "value": 1, "count": 1}, histogram)
+
+    def test_cpu_heatmap_normalizes_unequal_repeat_counts_and_leaves_pending_blank(self):
+        cells = [{"profile": {"step": step},
+                  "histograms": [{"signal": "cpu_percent_bin", "value": value, "count": count}
+                                 for value, count in [(0, 2 * repeats), (5, 6 * repeats)]]}
+                 for step, repeats in [(0, 1), (1, 3)]]
+        image = supplemental.cpu_frequencies(cells, 3, 10)
+        self.assertEqual(image.tolist(), [[25, 25, 0], [75, 75, 0]])
 
     def test_coincidences_count_distinct_clients_not_repeated_requests(self):
         rows = [{"dispatch_us": at, "logical_client": client, "server": server}

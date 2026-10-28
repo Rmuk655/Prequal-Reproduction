@@ -135,6 +135,8 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             "--antagonist-multiplier", args.antagonist_multiplier,
             "--antagonist-pattern", args.antagonist_pattern,
             "--history-ms", args.history_ms,
+            "--retain-latency", str(args.retain_latency).lower(),
+            "--work-conserving", str(args.work_conserving).lower(),
             "--work-multiplier", args.slow_multiplier if i >= args.servers - args.slow_servers else 1,
             "--seed", (args.seed if seed is None else seed) + 1009 * i,
             "--metrics", directory / f"server-{i}.csv",
@@ -445,6 +447,8 @@ def options(argv=None):
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--slow-servers", type=int, default=0)
     parser.add_argument("--slow-multiplier", type=int, default=2)
+    parser.add_argument("--retain-latency", action="store_true")
+    parser.add_argument("--work-conserving", action="store_true")
     parser.add_argument("--allocation", type=float, default=.25)
     parser.add_argument("--burst", type=float, default=1)
     parser.add_argument("--cost-mean", type=float, default=2562.5)

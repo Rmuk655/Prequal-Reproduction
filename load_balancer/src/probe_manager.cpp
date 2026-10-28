@@ -263,6 +263,7 @@ namespace lb {
       p.server = sc.server;
       p.rif = r.rif;
       p.latency_us = static_cast<double>(r.latency_us);
+      p.latency_stale = r.latency_stale;
       p.received = clock_utils::now();   // receipt time, per the paper
       pool.add(p);
       received.fetch_add(1, std::memory_order_relaxed);
