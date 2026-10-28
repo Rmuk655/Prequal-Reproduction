@@ -52,6 +52,7 @@ namespace {
       "  --policy NAME          one of: POLICIES (default prequal)\n"
       "  --weights W1,W2,...    static per-server weights for wrr (default all 1)\n"
       "  --q-rif X              hot/cold RIF quantile (default 0.84)\n"
+      "  --hcl-inclusive BOOL   >= threshold sensitivity variant (default false: >)\n"
       "  --r-probe X            probes per query (default 3)\n"
       "  --r-remove X           pool removals per query (default 1)\n"
       "  --delta X              reuse-budget slack (default 1)\n"
@@ -88,6 +89,7 @@ namespace {
       "cooldown_ms", "wrr_dynamic", "wrr_weight_mode", "start_us", "policy_phases",
       "linear_alpha_us", "linear_lambda", "num_clients", "c3_beta", "yarp_poll_ms",
       "logical_clients", "logical_client_offset", "routing_diagnostics",
+      "hcl_inclusive",
   };
 
   std::string usage() {

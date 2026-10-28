@@ -46,8 +46,8 @@ def wait_for(predicate, timeout=8):
     raise AssertionError("condition timed out")
 
 
-def run(binary, directory, antagonist):
-    metrics = Path(directory) / ("backend_test_%d_%s.csv" % (os.getpid(), antagonist))
+def run(binary, directory, antagonist, multiplier=1):
+    metrics = Path(directory) / ("backend_test_%d_%s_%d.csv" % (os.getpid(), antagonist, multiplier))
     process = None
     sockets = []
     try:
@@ -57,6 +57,7 @@ def run(binary, directory, antagonist):
              "--antagonist", str(antagonist).lower(),
              "--antagonist-period-ms", "1000", "--antagonist-on-ms", "20",
              "--antagonist-off-ms", "40", "--seed", "17",
+             "--work-multiplier", str(multiplier),
              "--metrics", str(metrics)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         with selectors.DefaultSelector() as selector:
@@ -100,14 +101,14 @@ def run(binary, directory, antagonist):
         kind, ident, payload = receive(a)
         assert (kind, ident) == (2, 1)
         status, latency, admission, service = struct.unpack("!BQIQ", payload)
-        assert status == 0 and admission == 1 and latency >= service >= 100000
+        assert status == 0 and admission == 1 and latency >= service >= 100000 * multiplier
         assert telemetry(control)[3] == 2, "disconnect cancelled server work"
         kind, ident, payload = receive(a)
         assert (kind, ident) == (2, 2)
         status, latency, admission, service = struct.unpack("!BQIQ", payload)
         assert status == 0 and admission == 3 and latency > service + 100000
         t = wait_for(lambda: v if (v := telemetry(control))[0] == 3 else None)
-        assert t[3] == 0 and 303000 <= t[1] < 450000, t
+        assert t[3] == 0 and 303000 * multiplier <= t[1] < 450000 * multiplier, t
         assert t[2] >= t[1] * 2, "capacity pacing did not sleep"
         control.sendall(frame(3, 44))
         assert receive(control)[0:2] == (4, 44)
@@ -127,6 +128,12 @@ def run(binary, directory, antagonist):
         collision = subprocess.run([binary, "--host", "127.0.0.1", "--port", str(port)],
                                    capture_output=True, timeout=3)
         assert collision.returncode != 0 and b"listen:" in collision.stderr
+        if multiplier > 1:
+            control.sendall(frame(1, 999, struct.pack("!Q", (1 << 64) - 1)))
+            kind, ident, payload = receive(control)
+            assert (kind, ident) == (2, 999)
+            assert struct.unpack("!BQIQ", payload)[0] != 0
+            assert telemetry(control)[3] == 0, "overflowing work was admitted"
         # SIGTERM drains admitted work and still delivers replies.
         a.sendall(frame(1, 5, struct.pack("!Q", 20000)))
         wait_for(lambda: telemetry(control)[3] == 1)
@@ -144,7 +151,7 @@ def run(binary, directory, antagonist):
         assert all(float(r["allocation"]) == .25 and float(r["available"]) in (.25, .5)
                    for r in rows)
         assert int(rows[-1]["completed"]) == 4 and int(rows[-1]["rif"]) == 0
-        assert int(rows[-1]["cpu_us"]) >= 323000
+        assert int(rows[-1]["cpu_us"]) >= 323000 * multiplier
         for previous, current in zip(rows, rows[1:]):
             for key in ("elapsed_us", "completed", "cpu_us"):
                 assert int(current[key]) >= int(previous[key])
@@ -152,6 +159,7 @@ def run(binary, directory, antagonist):
                 ["--allocation", "nan"], ["--allocation", ".7", "--burst", ".2"],
                 ["--workers", "0"], ["--port", "65536"], ["--history-ms", "0"],
                 ["--antagonist-on-ms", "0"], ["--antagonist-off-ms", "-1"],
+                ["--work-multiplier", "0"], ["--work-multiplier", "17"],
                 ["--antagonist", "maybe"], ["--unknown", "true"],
                 ["--metrics", str(Path(directory) / "missing_directory" / "data.csv")]):
             bad = subprocess.run([binary, "--port", "0"] + arguments, capture_output=True, timeout=3)
@@ -168,3 +176,4 @@ def run(binary, directory, antagonist):
 if __name__ == "__main__":
     for enabled in (False, True):
         run(sys.argv[1], sys.argv[2], enabled)
+    run(sys.argv[1], sys.argv[2], False, multiplier=2)

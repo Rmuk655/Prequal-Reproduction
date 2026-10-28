@@ -15,6 +15,7 @@ docs/course/
 __pycache__/
 results/**/client-*.csv
 results/**/server-*.csv
+!results/ll-client-count/server-distribution.csv
 results/**/*.log
 
 # Scratch and interrupted runs remain available locally for investigation.

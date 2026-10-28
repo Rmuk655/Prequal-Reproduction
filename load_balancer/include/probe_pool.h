@@ -77,6 +77,15 @@ namespace lb {
     // invoke this fallback whenever the pool occupancy drops below 2".
     // 1 = fall back only when empty.
     size_t min_select_size = 2;
+    bool hcl_inclusive = false;  // Figure 9 sensitivity only; preserve strict > by default
+  };
+
+  struct PoolSelection {
+    int64_t rif_limit = -1;
+    bool infinite_limit = false;
+    size_t occupancy = 0;
+    bool fallback = false;
+    bool selected_hot = false;
   };
 
   // Paper eq. 1. Returns +infinity when the denominator is <= 0 or num_servers == 0.
@@ -107,7 +116,8 @@ namespace lb {
     // Ineligible probes are left untouched. With defer=true only expiry occurs;
     // call on_send(actual_server) once the query really enters the send queue.
     std::optional<int> select(clock_utils::TimePoint now = clock_utils::now(),
-                              const Eligible& eligible = {}, bool defer = false);
+                              const Eligible& eligible = {}, bool defer = false,
+                              PoolSelection* observation = nullptr);
 
     // Deferred selection has no accounting side effects. At actual dispatch,
     // consume one current best entry for this server using the same scorer,

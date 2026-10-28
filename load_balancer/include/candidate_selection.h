@@ -39,19 +39,19 @@ namespace lb {
   uint32_t rif_quantile(const std::vector<Probe>& probes, double q);
 
   // The hot/cold rule above for one probe, given the historical threshold.
-  bool is_hot(const Probe& p, uint32_t threshold, double q_rif);
+  bool is_hot(const Probe& p, uint32_t threshold, double q_rif, bool inclusive = false);
 
   // Index (into `probes`) of the probe HCL would pick, nullopt if empty.
   //   all hot  -> lowest rif; ties: lower latency, then newer `received`
   //   else     -> among cold, lowest latency; ties: lower rif, then newer `received`
   std::optional<size_t> hcl_select(const std::vector<Probe>& probes, double q_rif,
-                                  std::optional<uint32_t> threshold = {});
+                                  std::optional<uint32_t> threshold = {}, bool inclusive = false);
 
   // Index of the probe HCL considers worst (for pool removal), nullopt if empty.
   //   any hot  -> among hot, highest rif; ties: higher latency, then older `received`
   //   else     -> highest latency; ties: higher rif, then older `received`
   std::optional<size_t> hcl_worst(const std::vector<Probe>& probes, double q_rif,
-                                 std::optional<uint32_t> threshold = {});
+                                 std::optional<uint32_t> threshold = {}, bool inclusive = false);
 
   // Index of the probe with the oldest `received`, nullopt if empty.
   std::optional<size_t> oldest_index(const std::vector<Probe>& probes);

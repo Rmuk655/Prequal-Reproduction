@@ -45,6 +45,7 @@ namespace lb {
     rc.policy = cfg.get_string("policy", rc.policy);
 
     rc.pool.q_rif = cfg.get_double("q_rif", rc.pool.q_rif);
+    rc.pool.hcl_inclusive = cfg.get_bool("hcl_inclusive", false);
     double r_probe = cfg.get_double("r_probe", rc.probe.r_probe);
     rc.pool.r_probe = r_probe;
     rc.probe.r_probe = r_probe;

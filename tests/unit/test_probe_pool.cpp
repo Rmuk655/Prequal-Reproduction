@@ -58,6 +58,35 @@ TEST(add_and_size_snapshot_clear) {
   CHECK(pool.snapshot().empty());
 }
 
+TEST(selection_observes_raw_history_threshold_without_changing_reuse) {
+  auto params = unlimited_params();
+  params.q_rif = .5;
+  lb::ProbePool observed(params, 5), plain(params, 5);
+  for (auto* pool : {&observed, &plain}) {
+    pool->add(P(0, 1, 100, 0));
+    pool->add(P(1, 5, 10, 0));
+  }
+  lb::PoolSelection info;
+  for (int i = 0; i < 3; ++i) {
+    CHECK_EQ(*observed.select(at(0), {}, false, &info), *plain.select(at(0)));
+    CHECK_EQ(info.rif_limit, 1);
+    CHECK_EQ(info.occupancy, 2u);
+    CHECK(!info.fallback);
+    CHECK(!info.infinite_limit);
+  }
+  CHECK_EQ(observed.snapshot()[0].rif, plain.snapshot()[0].rif);
+  params.q_rif = 1;
+  lb::ProbePool infinite(params);
+  infinite.add(P(0, 1, 1, 0));
+  infinite.select(at(0), {}, true, &info);
+  CHECK(info.infinite_limit);
+  CHECK_EQ(info.rif_limit, -1);
+  CHECK(!info.selected_hot);
+  infinite.clear();
+  CHECK(!infinite.select(at(0), {}, true, &info));
+  CHECK(info.fallback);
+}
+
 TEST(scored_pool_consumes_best_current_duplicate_and_bumps_all_server_entries) {
   auto params = unlimited_params();
   params.q_rif = 0;

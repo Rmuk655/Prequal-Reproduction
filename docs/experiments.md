@@ -537,6 +537,29 @@ as the explanation here. These results concern the current LL tie rule and
 initialization, not a proof that every full-scan least-loaded implementation
 must lose as client count increases. Neither rule was modified for this batch.
 
+### Supplemental experiment controls
+
+`--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the
+requested CPU work per query, without changing their CPU allocation or adding
+sleep-only latency. The default has no slow backends. Backend
+`--work-multiplier` validates overflow before admission; telemetry continues
+to measure actual worker CPU rather than nominal multiplied query cost.
+
+The paper's Section 4 describes hot probes using strict `RIF > threshold`,
+but Figure 9 calls maximum-tied replicas hot at Q=.999, suggesting `>=`.
+The existing strict behavior remains the default. The user-approved
+`--hcl-inclusive` option enables a separately labeled Figure 9 sensitivity
+comparison; both variants retain Q=0 RIF-only and Q=1 latency-only endpoints.
+Pool removal uses the same tie interpretation as selection.
+
+With `--routing-diagnostics`, request records now include the actual client
+RIF limit at selection, eligible pool occupancy, fallback and selected-hot
+indicators. An infinite limit is represented by `infinite_limit=1` and
+`rif_limit=-1`, not a fabricated finite threshold. These observations are
+captured under the pool lock before reuse increments; they do not issue
+additional probes or consume additional reuse budget. Existing measurements
+remain unchanged.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials

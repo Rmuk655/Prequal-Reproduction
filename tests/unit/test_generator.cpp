@@ -171,7 +171,8 @@ TEST(write_csv_format) {
   REQUIRE(lines.size() == 4u);
   CHECK_EQ(lines[0], std::string("id,scheduled_us,server,cost,latency_us,status,policy,"
                                "dispatch_us,rpc_us,server_latency_us,service_time_us,rif_at_admission,"
-                               "logical_client,local_rif,minimum_ties,previous_server,candidate_counts"));
+                               "logical_client,local_rif,minimum_ties,previous_server,candidate_counts,"
+                               "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
   CHECK(lines[3].find(",1.5,2,") != std::string::npos);
 

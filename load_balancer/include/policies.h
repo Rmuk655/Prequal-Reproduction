@@ -187,6 +187,7 @@ namespace lb {
     ~PrequalPolicy() override;
 
     int select() override;
+    int select_observed(SelectionInfo* info) override;
     std::string name() const override { return mode_; }
     void on_response(int server, double rpc_us, double server_us, double service_us) override;
     void on_send(int server) override;

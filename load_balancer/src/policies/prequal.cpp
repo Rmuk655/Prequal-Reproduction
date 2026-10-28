@@ -86,6 +86,11 @@ namespace lb {
   ProbeStats PrequalPolicy::probe_stats() const { return manager_->stats(); }
 
   int PrequalPolicy::select() {
+    return select_observed(nullptr);
+  }
+
+  int PrequalPolicy::select_observed(SelectionInfo* info) {
+    if (info) *info = {};
     auto now = clock_utils::now();
     const int n = static_cast<int>(servers_->size());
     int chosen = -1;
@@ -99,7 +104,7 @@ namespace lb {
     // cap. Do not spend reuse or probe/removal budgets until on_send().
     std::optional<int> s = pool_.select(now, [&eligible, n](int server) {
       return server >= 0 && server < n && eligible[static_cast<size_t>(server)];
-    }, true);
+    }, true, info ? &info->pool : nullptr);
     if (s) chosen = *s;
 
     if (chosen < 0) {
@@ -110,6 +115,7 @@ namespace lb {
       if (chosen >= 0) fallbacks_.fetch_add(1, std::memory_order_relaxed);
     }
 
+    if (info && chosen >= 0) info->local_rif = state_->rif(chosen);
     return chosen;
   }
 

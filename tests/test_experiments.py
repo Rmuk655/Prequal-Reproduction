@@ -18,6 +18,25 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_slow_servers_multiply_work_only_for_configured_backends(self):
+        args = runner.options(["--out", "unused", "--slow-servers", "5"])
+        commands = []
+
+        class Child:
+            def poll(self):
+                return None
+
+        class Processes:
+            def launch(self, command, cpus, log):
+                commands.append(command)
+                return Child(), command
+
+        with patch.object(runner.socket, "socket"), \
+             patch.object(runner, "rpc", return_value=(struct.pack("!QQQII", 0, 0, 1, 0, 250000), 100)):
+            runner.start_servers(args, Path("unused"), {"server_cpus": list(range(10))}, Processes())
+        self.assertEqual([c[c.index("--work-multiplier") + 1] for c in commands],
+                         [1] * 5 + [2] * 5)
+
     def test_logical_clients_share_processes_without_multiplying_offered_load(self):
         args = runner.options(["--out", "unused", "--clients", "25", "--client-processes", "10",
                                "--routing-diagnostics"])

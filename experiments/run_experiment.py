@@ -135,6 +135,7 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             "--antagonist-multiplier", args.antagonist_multiplier,
             "--antagonist-pattern", args.antagonist_pattern,
             "--history-ms", args.history_ms,
+            "--work-multiplier", args.slow_multiplier if i >= args.servers - args.slow_servers else 1,
             "--seed", (args.seed if seed is None else seed) + 1009 * i,
             "--metrics", directory / f"server-{i}.csv",
         ]
@@ -181,6 +182,7 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--wrr-weight-mode", "cpu",
             "--pool-size", args.pool_size,
             "--q-rif", args.q_rif if args.q_rif is not None else (.75 if args.figure == "7" else .84),
+            "--hcl-inclusive", str(args.hcl_inclusive).lower(),
             "--r-probe", args.r_probe, "--r-remove", args.r_remove, "--delta", 1,
             "--probe-max-age-ms", args.probe_max_age_ms,
             "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
@@ -296,6 +298,8 @@ def run(args, calibration=None):
         raise ValueError("experiment numbers must be finite")
     if args.servers < 2 or args.clients < 1:
         raise ValueError("need at least two servers and one client")
+    if not 0 <= args.slow_servers <= args.servers or not 1 <= args.slow_multiplier <= 16:
+        raise ValueError("slow-servers must be in [0,servers] and slow-multiplier in [1,16]")
     if args.client_processes is not None and not 1 <= args.client_processes <= args.clients:
         raise ValueError("client-processes must be in [1,clients]")
     if not 0 < args.allocation <= args.burst <= 1:
@@ -439,6 +443,8 @@ def options(argv=None):
                         help="host independent logical clients in this many processes (default: clients)")
     parser.add_argument("--routing-diagnostics", action="store_true")
     parser.add_argument("--workers", type=int, default=10)
+    parser.add_argument("--slow-servers", type=int, default=0)
+    parser.add_argument("--slow-multiplier", type=int, default=2)
     parser.add_argument("--allocation", type=float, default=.25)
     parser.add_argument("--burst", type=float, default=1)
     parser.add_argument("--cost-mean", type=float, default=2562.5)
@@ -460,6 +466,7 @@ def options(argv=None):
     parser.add_argument("--yarp-poll-ms", type=float, default=0,
                         help="0 matches Prequal's estimated probe budget; 500 retains paper interval")
     parser.add_argument("--q-rif", type=float, default=None)
+    parser.add_argument("--hcl-inclusive", action="store_true")
     parser.add_argument("--linear-lambda", type=float, default=.5)
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--repeat-seeds", type=int, nargs="+")

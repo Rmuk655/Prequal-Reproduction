@@ -79,8 +79,8 @@ namespace lb {
                                                clock_utils::TimePoint now, bool worst) {
     if (!score_) {
       const auto threshold = threshold_locked(now);
-      return worst ? hcl_worst(probes, params_.q_rif, threshold)
-                   : hcl_select(probes, params_.q_rif, threshold);
+      return worst ? hcl_worst(probes, params_.q_rif, threshold, params_.hcl_inclusive)
+                   : hcl_select(probes, params_.q_rif, threshold, params_.hcl_inclusive);
     }
     if (probes.empty()) return std::nullopt;
     size_t best = 0;
@@ -125,7 +125,7 @@ namespace lb {
   }
 
   std::optional<int> ProbePool::select(clock_utils::TimePoint now, const Eligible& eligible,
-                                      bool defer) {
+                                      bool defer, PoolSelection* observation) {
     std::lock_guard<std::mutex> lk(mu_);
     expire_locked(now);
 
@@ -140,12 +140,25 @@ namespace lb {
       cand.push_back(entries_[i].probe);
       where.push_back(i);
     }
+    uint32_t observed_limit = 0;
+    if (observation) {
+      observed_limit = threshold_locked(now);
+      *observation = {};
+      observation->infinite_limit = params_.q_rif >= 1;
+      if (!observation->infinite_limit)
+        observation->rif_limit = params_.q_rif <= 0 ? 0 : observed_limit;
+      observation->occupancy = cand.size();
+      observation->fallback = cand.empty() || cand.size() < params_.min_select_size;
+    }
     if (cand.empty() || cand.size() < params_.min_select_size) return std::nullopt;
 
     auto pick = best_locked(cand, now);
     if (!pick) return std::nullopt;
     const size_t idx = where[*pick];
     const int server = entries_[idx].probe.server;
+    if (observation)
+      observation->selected_hot = is_hot(cand[*pick], observed_limit, params_.q_rif,
+                                          params_.hcl_inclusive);
 
     if (!defer) consume_locked(server, idx);
     return server;

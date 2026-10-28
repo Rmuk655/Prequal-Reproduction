@@ -15,6 +15,7 @@
 #include <fstream>
 #include <fcntl.h>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <netdb.h>
@@ -36,6 +37,7 @@ uint64_t micros(Clock::duration d) {
 struct Options {
   std::string host = "127.0.0.1", port = "9000", metrics;
   unsigned workers = 1;
+  uint64_t work_multiplier = 1;
   double allocation = 1, burst = 1;
   double antagonist_multiplier = 0;  // 0 keeps the protected allocation floor
   std::string antagonist_pattern = "exponential";
@@ -46,7 +48,8 @@ struct Options {
 Options options(const config::Config& cfg) {
   const std::set<std::string> known = {"host", "port", "workers", "allocation", "burst",
       "antagonist", "antagonist_period_ms", "antagonist_on_ms", "antagonist_off_ms",
-      "antagonist_multiplier", "antagonist_pattern", "seed", "metrics", "history_ms", "config", "help"};
+      "antagonist_multiplier", "antagonist_pattern", "seed", "metrics", "history_ms",
+      "work_multiplier", "config", "help"};
   for (const auto& entry : cfg.values())
     if (!known.count(entry.first)) throw std::runtime_error("unknown option: " + entry.first);
   Options o;
@@ -54,6 +57,10 @@ Options options(const config::Config& cfg) {
   const auto port = cfg.get_int("port", 9000), workers = cfg.get_int("workers", 1);
   const auto period = cfg.get_int("antagonist-period-ms", 1000), seed = cfg.get_int("seed", 1);
   const auto history = cfg.get_int("history-ms", 100);
+  const auto multiplier = cfg.get_int("work-multiplier", 1);
+  if (multiplier < 1 || multiplier > 16)
+    throw std::runtime_error("work-multiplier must be 1..16");
+  o.work_multiplier = static_cast<uint64_t>(multiplier);
   const auto on_ms = cfg.get_int("antagonist-on-ms", period);
   const auto off_ms = cfg.get_int("antagonist-off-ms", period);
   if (port < 0 || port > 65535) throw std::runtime_error("port must be 0..65535");
@@ -225,9 +232,15 @@ class Server {
       if (frame.type == wire::MsgType::QUERY) {
         wire::Query q;
         if (!wire::decode_payload(frame.payload, q)) break;
+        if (q.cost > std::numeric_limits<uint64_t>::max() / options_.work_multiplier) {
+          std::cerr << "backend_server: multiplied query cost exceeds uint64 range\n";
+          client->send(wire::make_query_resp(frame.request_id, wire::Status::ERROR, 0, 0, 0));
+          continue;
+        }
         {
           std::lock_guard<std::mutex> lock(queue_mutex_);
-          queue_.push_back({client, frame.request_id, q.cost, Clock::now(), tracker_.admit()});
+          queue_.push_back({client, frame.request_id, q.cost * options_.work_multiplier,
+                            Clock::now(), tracker_.admit()});
         }
         queue_cv_.notify_one();
       } else if (frame.type == wire::MsgType::PROBE && frame.payload.empty()) {
@@ -316,6 +329,7 @@ int main(int argc, char** argv) {
                    "--antagonist-period-ms 1000 [--antagonist-on-ms 1000 --antagonist-off-ms 1000] "
                    "[--antagonist-multiplier 0 (floor) or >=1 (burst/multiplier)] "
                    "[--antagonist-pattern exponential|periodic|taper|ramp|poisson] "
+                   "[--work-multiplier 1 (slow servers use 2)] "
                    "--seed 1 --history-ms 100 --metrics backend.csv\n"
                    "Also accepts --key=value and --config PATH (key=value file).\n";
       return 0;

@@ -43,6 +43,7 @@ namespace lb {
     int previous_server = -1;
     std::vector<int> candidates;
     std::vector<int64_t> counts;
+    PoolSelection pool;
   };
 
   class Policy {
