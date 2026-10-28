@@ -74,6 +74,7 @@ def summarize(manifest):
         "mean_pool_occupancy": statistics.mean(int(r["pool_occupancy"]) for r in observed),
         "selected_latency_stale_fraction": statistics.mean(int(r["selected_latency_stale"]) for r in observed),
         "latency_rif_fallback_fraction": statistics.mean(int(r["latency_rif_fallback"]) for r in observed),
+        "selected_zero_latency_fraction": statistics.mean(float(r["selected_latency_us"]) == 0 for r in observed),
     }
     slow = manifest["settings"].get("slow_servers", 0)
     if slow:
@@ -252,7 +253,7 @@ def main(argv=None):
     parser.add_argument("--measurement-seconds", type=float, default=90)
     parser.add_argument("--warmup-seconds", type=float, default=10)
     parser.add_argument("--budget-hours", type=float, default=6)
-    parser.add_argument("--smoke", action="store_true", help="one representative point per figure/variant")
+    parser.add_argument("--smoke", action="store_true", help="representative points plus both Figure 9 endpoints")
     parser.add_argument("--resume", action="store_true")
     args = parser.parse_args(argv)
     if (not all(math.isfinite(v) for v in (args.measurement_seconds, args.warmup_seconds, args.budget_hours))
@@ -287,7 +288,8 @@ def main(argv=None):
     base.antagonist_on_ms, base.antagonist_off_ms = 2000, 8000
     selected = [p for p in profiles() if p["figure"] in args.figures]
     if args.smoke:
-        selected = [p for p in selected if p["step"] == (6 if p["figure"] == "8" else 0)]
+        selected = [p for p in selected if p["step"] in (
+            (6,) if p["figure"] == "8" else (0, 13) if p["figure"] == "9" else (0,))]
     try:
         state.pop("error", None)
         for slow in sorted({p["slow_servers"] for p in selected}):

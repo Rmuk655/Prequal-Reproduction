@@ -620,6 +620,8 @@ policies use RIF, rather than treating zero as a measured fast response.
 This explicitly chosen empty-window behavior is not specified by the paper.
 Request diagnostics record selected latency, its stale flag, probe age, and
 whether unavailable latency caused RIF fallback.
+The short `--smoke` batch includes both Q=0 and Q=1 for each HCL variant;
+the measurement summary explicitly reports zero-latency selection frequency.
 
 Work-conserving pacing replaces fixed per-configured-worker shares with a
 shared CPU-time reservation clock. Idle workers no longer strand capacity.

@@ -34,6 +34,7 @@ class SweepTests(unittest.TestCase):
                     "latency_us": 1000, "local_rif": 0, "rif_limit": 3 if i < 3 else -1,
                     "infinite_limit": int(i == 3), "pool_fallback": 0,
                     "selected_hot": 0, "pool_occupancy": 4,
+                    "selected_latency_us": 0 if i == 3 else 1000,
                     "selected_latency_stale": int(i == 2),
                     "latency_rif_fallback": int(i == 3)} for i in (1, 2, 3)]
         with tempfile.TemporaryDirectory() as directory:
@@ -52,6 +53,7 @@ class SweepTests(unittest.TestCase):
         self.assertAlmostEqual(summary["infinite_limit_fraction"], 1 / 3)
         self.assertAlmostEqual(summary["selected_latency_stale_fraction"], 1 / 3)
         self.assertAlmostEqual(summary["latency_rif_fallback_fraction"], 1 / 3)
+        self.assertAlmostEqual(summary["selected_zero_latency_fraction"], 1 / 3)
         self.assertIn({"signal": "infinite_limit", "value": 1, "count": 1}, histogram)
 
     def test_cpu_heatmap_normalizes_unequal_repeat_counts_and_leaves_pending_blank(self):
