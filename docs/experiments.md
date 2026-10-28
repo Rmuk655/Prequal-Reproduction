@@ -579,8 +579,8 @@ actual CPU cost and RIF-1 response times. Each setting then gets up to three
 20-second CPU pilots (five-second warmup) on independent seed 1101. Offered
 QPS is adjusted from actual work-thread counters to approach the requested
 aggregate CPU: 150% of allocation for Figure 8, 75% for Figure 9 and 94% for
-Appendix A. The resulting QPS and measured alpha are frozen across the three
-measurement seeds for that setting. This is needed because changing routing
+Appendix A. The resulting QPS initializes each measurement seed for that
+setting, and alpha remains frozen. This is needed because changing routing
 changes the fraction of queries receiving 2x work; fixed QPS alone would not
 keep CPU constant.
 All Figure 9 and Appendix A settings share the same heterogeneous calibration
@@ -588,7 +588,13 @@ and alpha; alpha is not refitted for individual Linear coefficients.
 
 Every measurement reports actual CPU again. The absolute tolerance is five
 percentage points of allocation; misses are retained and explicitly marked
-`cpu_target_met=false`, and plots warn about them. A setting that misses the
+`cpu_target_met=false`. In the corrected batch, a miss triggers up to two
+same-seed retries, adjusting only QPS by target/observed CPU. Each attempt has
+constant QPS, and every attempt's summary and histogram remains in the
+checkpoint, raw files and `attempts.csv`. Final-cell plots use the first
+CPU-valid attempt, or the third attempt with an explicit warning if none
+meets the target. No latency ranking enters this control decision.
+A setting that misses the
 target in all three pilots is marked `cpu_control_failed`, not replaced by
 invented latency. All timeout/error observations receive the existing
 five-second penalty in latency quantiles. The six-hour budget can produce a

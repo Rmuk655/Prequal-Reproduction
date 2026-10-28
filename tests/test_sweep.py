@@ -1,4 +1,5 @@
 import csv
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,6 +64,40 @@ class SweepTests(unittest.TestCase):
                  for step, repeats in [(0, 1), (1, 3)]]
         image = supplemental.cpu_frequencies(cells, 3, 10)
         self.assertEqual(image.tolist(), [[25, 25, 0], [75, 75, 0]])
+
+    def test_supplemental_cpu_retry_retains_misses_and_adjusts_only_offered_qps(self):
+        profile = next(p for p in supplemental.profiles()
+                       if p["figure"] == "9" and p["q_rif"] == 1 and not p["hcl_inclusive"])
+        qps_values = []
+
+        def trial(args, directory, calibration, qps, seed, measurement, warmup, figure):
+            directory.mkdir(parents=True)
+            qps_values.append(qps)
+            return {"qps": qps}
+
+        cpu_values = iter([.75, .6, .75])
+
+        def summarize(manifest):
+            return {"work_cpu_in_allocations": next(cpu_values), "offered_qps": manifest["qps"]}, []
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "batch"
+            with patch.object(supplemental, "profiles", return_value=[profile]), \
+                 patch.object(supplemental.runner, "calibrate", return_value={"nominal_qps": 100}), \
+                 patch.object(supplemental.runner, "placement", return_value={}), \
+                 patch.object(supplemental, "trial", side_effect=trial), \
+                 patch.object(supplemental, "summarize", side_effect=summarize), \
+                 patch.object(supplemental, "plot"):
+                supplemental.main(["--out", str(output), "--figures", "9", "--seeds", "801"])
+            state = json.loads((output / "supplemental.json").read_text())
+            cell = next(iter(state["cells"].values()))
+            attempts = list(csv.DictReader((output / "attempts.csv").open()))
+        self.assertEqual(qps_values, [75, 75, 93.75])
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual(len(cell["attempts"]), 2)
+        self.assertFalse(cell["attempts"][0]["summary"]["cpu_target_met"])
+        self.assertTrue(cell["summary"]["cpu_target_met"])
+        self.assertEqual(len(attempts), 2)
 
     def test_coincidences_count_distinct_clients_not_repeated_requests(self):
         rows = [{"dispatch_us": at, "logical_client": client, "server": server}

@@ -137,6 +137,16 @@ def write_reports(output, state):
             writer = csv.DictWriter(stream, fieldnames=fields)
             writer.writeheader()
             writer.writerows(rows)
+    attempts = [{**c["profile"], "seed": c["seed"], "attempt": i + 1,
+                 "manifest": attempt["manifest"], **attempt["summary"]}
+                for c in state["cells"].values()
+                for i, attempt in enumerate(c.get("attempts", []))]
+    if attempts:
+        fields = list(dict.fromkeys(key for row in attempts for key in row))
+        with (output / "attempts.csv").open("w") as stream:
+            writer = csv.DictWriter(stream, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(attempts)
     distributions = [{**c["profile"], "seed": c["seed"], **row}
                      for c in state["cells"].values() for row in c.get("histograms", [])]
     if distributions:
@@ -305,7 +315,7 @@ def main(argv=None):
         state["status"] = "running"
         for profile, seed in jobs:
             key = identity([profile, seed])
-            if key in state["cells"]:
+            if key in state["cells"] and state["cells"][key]["status"] != "adjusting_cpu":
                 continue
             print(f"Supplemental figure={profile['figure']} step={profile['step'] + 1} "
                   f"inclusive={profile['hcl_inclusive']} seed={seed}", flush=True)
@@ -337,24 +347,38 @@ def main(argv=None):
                 print("CPU target not reached in three pilots; cell explicitly marked failed", flush=True)
                 save()
                 continue
-            check_time(args.measurement_seconds + args.warmup_seconds + 45)
-            directory = output / "cells" / key
-            manifest = trial(config, directory, calibration, control["qps"], seed,
-                             args.measurement_seconds, args.warmup_seconds, profile["figure"])
-            summary, histograms = summarize(manifest)
-            summary["cpu_target_met"] = abs(summary["work_cpu_in_allocations"] - profile["target_cpu"]) <= .05
-            if not summary["cpu_target_met"]:
-                print(f"CPU target deviation retained: target={profile['target_cpu']}, "
-                      f"actual={summary['work_cpu_in_allocations']:.3f}", flush=True)
-            histogram = directory / "histograms.csv"
-            with histogram.open("w") as stream:
-                writer = csv.DictWriter(stream, fieldnames=["signal", "value", "count"])
-                writer.writeheader()
-                writer.writerows(histograms)
-            state["cells"][key] = {"profile": profile, "seed": seed, "status": "complete",
-                                  "summary": summary, "histograms": histograms,
-                                  "manifest": str(directory / "manifest.json")}
-            save()
+            cell = state["cells"].setdefault(key, {
+                "profile": profile, "seed": seed, "status": "adjusting_cpu", "attempts": []})
+            while len(cell["attempts"]) < 3:
+                check_time(args.measurement_seconds + args.warmup_seconds + 45)
+                previous_attempt = cell["attempts"][-1] if cell["attempts"] else None
+                qps = (previous_attempt["summary"]["offered_qps"] * profile["target_cpu"] /
+                       previous_attempt["summary"]["work_cpu_in_allocations"]
+                       if previous_attempt else control["qps"])
+                directory = output / "cells" / key / str(len(cell["attempts"]))
+                manifest = trial(config, directory, calibration, qps, seed,
+                                 args.measurement_seconds, args.warmup_seconds, profile["figure"])
+                summary, histograms = summarize(manifest)
+                actual = summary["work_cpu_in_allocations"]
+                if actual <= 0:
+                    raise RuntimeError("CPU measurement observed no work")
+                summary["cpu_target_met"] = abs(actual - profile["target_cpu"]) <= .05
+                with (directory / "histograms.csv").open("w") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=["signal", "value", "count"])
+                    writer.writeheader()
+                    writer.writerows(histograms)
+                cell["attempts"].append({"summary": summary, "histograms": histograms,
+                                         "manifest": str(directory / "manifest.json")})
+                cell.update(summary=summary, histograms=histograms,
+                            manifest=str(directory / "manifest.json"))
+                if summary["cpu_target_met"] or len(cell["attempts"]) == 3:
+                    cell["status"] = "complete"
+                else:
+                    print(f"CPU target deviation retained; retrying with CPU-adjusted QPS: "
+                          f"target={profile['target_cpu']}, actual={actual:.3f}", flush=True)
+                save()
+                if cell["status"] == "complete":
+                    break
             if len(state["cells"]) % 6 == 0:
                 plot(output, state)
         plot(output, state)
