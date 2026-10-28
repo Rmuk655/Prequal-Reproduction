@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import math
 from pathlib import Path
 import socket
 import struct
@@ -17,6 +18,15 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def test_capacity_metadata_distinguishes_gradual_and_overlapping_bursts(self):
+        args = runner.options(["--out", "unused", "--antagonist-multiplier", "8",
+                               "--antagonist-on-ms", "2000", "--antagonist-off-ms", "8000"])
+        for pattern, expected in [("exponential", .825), ("periodic", .825),
+                                  ("taper", .9125), ("ramp", .9125),
+                                  ("poisson", 1 - .875 * (1 - math.exp(-.25)))]:
+            args.antagonist_pattern = pattern
+            self.assertAlmostEqual(runner.expected_capacity(args), expected)
+
     def test_invalid_yarp_poll_interval_fails_before_process_launch(self):
         for value in ["-1", "nan", "inf", "86400001"]:
             args = runner.options(["--out", "unused", "--yarp-poll-ms", value])

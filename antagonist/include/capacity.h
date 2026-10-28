@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <mutex>
 #include <random>
+#include <string>
 
 namespace antagonist {
 
@@ -11,10 +12,13 @@ namespace antagonist {
 class Capacity {
  public:
   using Clock = std::chrono::steady_clock;
-  // ON/OFF values are mean episode lengths, not fixed timers; zero uses period_ms.
+  // Exponential is the original random ON/OFF model. Other shapes use fixed
+  // durations; Poisson uses ON as burst length and OFF as mean arrival gap.
+  // Zero ON/OFF uses period_ms. An explicit start permits deterministic tests.
   Capacity(double allocation, double burst, unsigned workers, bool enabled,
            uint64_t period_ms, uint64_t seed, uint64_t on_ms = 0, uint64_t off_ms = 0,
-           double multiplier = 0);
+           double multiplier = 0, std::string pattern = "exponential",
+           Clock::time_point start = Clock::now());
   double available(Clock::time_point now = Clock::now());
   // Rates are physical CPU-seconds per wall second, divided equally among workers.
   double per_worker() { return available() / workers_; }
@@ -29,6 +33,10 @@ class Capacity {
   unsigned workers_;
   bool enabled_, active_;
   uint64_t on_ms_, off_ms_;
+  std::string pattern_;
+  Clock::time_point started_;
+  double phase_ms_ = 0;
+  Clock::time_point busy_until_{};
   Clock::time_point next_;
 };
 }

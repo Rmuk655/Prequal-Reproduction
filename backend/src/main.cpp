@@ -38,6 +38,7 @@ struct Options {
   unsigned workers = 1;
   double allocation = 1, burst = 1;
   double antagonist_multiplier = 0;  // 0 keeps the protected allocation floor
+  std::string antagonist_pattern = "exponential";
   bool antagonist = false;
   uint64_t period_ms = 1000, on_ms = 1000, off_ms = 1000, seed = 1, history_ms = 100;
 };
@@ -45,7 +46,7 @@ struct Options {
 Options options(const config::Config& cfg) {
   const std::set<std::string> known = {"host", "port", "workers", "allocation", "burst",
       "antagonist", "antagonist_period_ms", "antagonist_on_ms", "antagonist_off_ms",
-      "antagonist_multiplier", "seed", "metrics", "history_ms", "config", "help"};
+      "antagonist_multiplier", "antagonist_pattern", "seed", "metrics", "history_ms", "config", "help"};
   for (const auto& entry : cfg.values())
     if (!known.count(entry.first)) throw std::runtime_error("unknown option: " + entry.first);
   Options o;
@@ -67,6 +68,7 @@ Options options(const config::Config& cfg) {
   o.allocation = cfg.get_double("allocation", 1);
   o.burst = cfg.get_double("burst", o.allocation);
   o.antagonist_multiplier = cfg.get_double("antagonist-multiplier", 0);
+  o.antagonist_pattern = cfg.get_string("antagonist-pattern", "exponential");
   if (o.antagonist_multiplier != 0 && o.antagonist_multiplier < 1)
     throw std::runtime_error("antagonist-multiplier must be 0 (floor) or >= 1");
   if (o.allocation <= 0 || o.allocation > o.workers ||
@@ -125,7 +127,8 @@ class Server {
  public:
   explicit Server(const Options& o)
       : options_(o), capacity_(o.allocation, o.burst, o.workers, o.antagonist,
-                               o.period_ms, o.seed, o.on_ms, o.off_ms, o.antagonist_multiplier),
+                               o.period_ms, o.seed, o.on_ms, o.off_ms, o.antagonist_multiplier,
+                               o.antagonist_pattern),
         tracker_(std::chrono::milliseconds(o.history_ms)) {}
   ~Server() { stop(); }
 
@@ -312,6 +315,7 @@ int main(int argc, char** argv) {
                    "--allocation .25 --burst .5 --antagonist true "
                    "--antagonist-period-ms 1000 [--antagonist-on-ms 1000 --antagonist-off-ms 1000] "
                    "[--antagonist-multiplier 0 (floor) or >=1 (burst/multiplier)] "
+                   "[--antagonist-pattern exponential|periodic|taper|ramp|poisson] "
                    "--seed 1 --history-ms 100 --metrics backend.csv\n"
                    "Also accepts --key=value and --config PATH (key=value file).\n";
       return 0;

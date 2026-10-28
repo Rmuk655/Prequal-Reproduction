@@ -337,6 +337,31 @@ counters just after shutdown, so a few rows have slightly more replies than
 the earlier sent snapshot. These original observations are retained. New runs
 sample both counters after stopping the poller.
 
+Linear's latest lambda=.5 score follows the paper's equal weighting of cached
+latency and alpha-scaled cached RIF. It shares the same asynchronous manager
+and bounded, expiring, reused probe pool as Prequal, not a live fleet-wide
+load oracle. Homogeneous backend work and cheap local communication may make
+a linear predictor effective, but these results do not isolate that cause.
+The ten-server fleet and six-entry pool also differ from the paper's testbed.
+
+### Antagonist shapes
+
+The original `--antagonist-pattern exponential` remains the default. It draws
+independent exponential ON/OFF durations on each backend. New optional shapes
+are `periodic` (fixed ON/OFF), `taper` (abrupt peak interference followed by
+linear recovery), `ramp` (linear rise and fall), and `poisson` (independent
+Poisson-arrival, fixed-length bursts). Periodic shapes use a seeded independent
+starting phase. Overlapping Poisson bursts extend the constrained episode;
+they never reduce capacity below the configured constrained level.
+
+For exponential and periodic shapes, mean interference fraction is
+`ON/(ON+OFF)`. Taper and ramp have half that mean at the same durations.
+For Poisson, ON is burst length and OFF is mean interarrival time, giving
+fraction `1-exp(-ON/OFF)`. Thus equal parameter values do not imply equal
+average interference. The runner records the correct expected capacity for
+each shape. All shapes continue to pace actual CPU work inside each server;
+none starts competing busy-loop threads or a separate executable.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials

@@ -4,6 +4,8 @@
 #include "wire.h"
 #include "work.h"
 
+#include <cmath>
+
 TEST(query_extended_wire_contract) {
   const auto f = wire::make_query_resp(42, wire::Status::OK, 987654, 7, 123456);
   wire::QueryResp r;
@@ -134,4 +136,36 @@ TEST(archived_antagonist_can_reduce_capacity_below_allocation) {
     constrained |= rate == .125;
   }
   CHECK(constrained);
+}
+
+TEST(antagonist_shapes_are_seeded_and_independent_of_sampling_frequency) {
+  const auto start = antagonist::Capacity::Clock::time_point(std::chrono::seconds(1));
+  for (const std::string shape : {"exponential", "periodic", "taper", "ramp", "poisson"}) {
+    antagonist::Capacity dense(.25, 1, 1, true, 1000, 7, 200, 800, 8, shape, start);
+    antagonist::Capacity sparse(.25, 1, 1, true, 1000, 7, 200, 800, 8, shape, start);
+    bool intermediate = false;
+    for (int i = 0; i < 10000; ++i) {
+      const auto now = start + std::chrono::milliseconds(i * 10);
+      double capacity = dense.available(now);
+      CHECK(capacity >= .125 && capacity <= 1);
+      intermediate |= capacity > .125 && capacity < 1;
+      if (i % 25 == 0) CHECK_EQ(capacity, sparse.available(now));
+    }
+    CHECK(intermediate == (shape == "taper" || shape == "ramp"));
+  }
+}
+
+TEST(antagonist_shapes_match_average_loss_without_changing_peak_severity) {
+  const auto start = antagonist::Capacity::Clock::time_point(std::chrono::seconds(1));
+  for (const std::string shape : {"periodic", "taper", "ramp", "poisson"}) {
+    const bool gradual = shape == "taper" || shape == "ramp";
+    antagonist::Capacity capacity(.25, 1, 1, true, 1000, 7,
+        gradual ? 400 : 200, shape == "poisson" ? 896 : (gradual ? 600 : 800),
+        8, shape, start);
+    double sum = 0;
+    for (int i = 0; i < 100000; ++i)
+      sum += capacity.available(start + std::chrono::milliseconds(i * 10));
+    // All four parameter sets remove about 20% of the possible .875-core loss.
+    CHECK(std::abs(sum / 100000 - .825) < .02);
+  }
 }

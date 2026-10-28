@@ -25,6 +25,17 @@ POLICIES = [
     "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
     "yarp_po2c", "linear", "c3", "prequal",
 ]
+ANTAGONIST_PATTERNS = ("exponential", "periodic", "taper", "ramp", "poisson")
+
+
+def expected_capacity(args):
+    constrained = args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
+    fraction = args.antagonist_on_ms / (args.antagonist_on_ms + args.antagonist_off_ms)
+    if args.antagonist_pattern in ("taper", "ramp"):
+        fraction *= .5
+    elif args.antagonist_pattern == "poisson":
+        fraction = -math.expm1(-args.antagonist_on_ms / args.antagonist_off_ms)
+    return args.burst - (args.burst - constrained) * fraction
 
 
 def physical_cores():
@@ -122,6 +133,7 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             "--antagonist-on-ms", int(args.antagonist_on_ms),
             "--antagonist-off-ms", int(args.antagonist_off_ms),
             "--antagonist-multiplier", args.antagonist_multiplier,
+            "--antagonist-pattern", args.antagonist_pattern,
             "--history-ms", args.history_ms,
             "--seed", (args.seed if seed is None else seed) + 1009 * i,
             "--metrics", directory / f"server-{i}.csv",
@@ -285,6 +297,8 @@ def run(args, calibration=None):
         raise ValueError("invalid cost, duration, repeats or workers")
     if min(args.antagonist_on_ms, args.antagonist_off_ms) <= 0:
         raise ValueError("antagonist episode means must be positive")
+    if args.antagonist_pattern not in ANTAGONIST_PATTERNS:
+        raise ValueError("unknown antagonist pattern")
     if args.antagonist_multiplier != 0 and args.antagonist_multiplier < 1:
         raise ValueError("antagonist multiplier must be 0 (floor) or >=1")
     if not 0 <= args.linear_lambda <= 1 or (
@@ -326,7 +340,6 @@ def run(args, calibration=None):
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
-    constrained = args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
     manifest = {
         "figure": args.figure,
         "source_commit": subprocess.check_output(
@@ -338,9 +351,7 @@ def run(args, calibration=None):
         "deadline_us": 5_000_000, "trials": [], "status": "calibrating",
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
         "comparison": "scaled single-host experiment, not the paper's 100 independent machines",
-        "stationary_capacity_in_allocations": (
-            constrained * args.antagonist_on_ms + args.burst * args.antagonist_off_ms
-        ) / (args.allocation * (args.antagonist_on_ms + args.antagonist_off_ms)),
+        "stationary_capacity_in_allocations": expected_capacity(args) / args.allocation,
     }
     write_manifest(manifest_path, manifest)
     try:
@@ -424,6 +435,7 @@ def options(argv=None):
     parser.add_argument("--antagonist-off-ms", type=int, default=5600)
     parser.add_argument("--antagonist-multiplier", type=float, default=0,
                         help="0 protects allocation; >=1 uses burst/multiplier during ON episodes")
+    parser.add_argument("--antagonist-pattern", choices=ANTAGONIST_PATTERNS, default="exponential")
     parser.add_argument("--history-ms", type=int, default=100)
     parser.add_argument("--phase-seconds", type=float, default=30)
     parser.add_argument("--warmup-seconds", type=float, default=5)
