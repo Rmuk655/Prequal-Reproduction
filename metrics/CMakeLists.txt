@@ -3,5 +3,7 @@ add_test(NAME test_analysis COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/
 add_test(NAME test_experiments COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tests/test_experiments.py)
 add_test(NAME test_sweep COMMAND ${Python3_EXECUTABLE} -m unittest discover
   -s ${PROJECT_SOURCE_DIR}/tests -p test_sweep.py)
+add_test(NAME test_stale_info COMMAND ${Python3_EXECUTABLE} -m unittest discover
+  -s ${PROJECT_SOURCE_DIR}/tests -p test_stale_info.py)
 set_tests_properties(test_analysis test_experiments PROPERTIES TIMEOUT 20)
-set_tests_properties(test_sweep PROPERTIES TIMEOUT 20 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
+set_tests_properties(test_sweep test_stale_info PROPERTIES TIMEOUT 20 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

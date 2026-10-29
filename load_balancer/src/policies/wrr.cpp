@@ -22,7 +22,7 @@ namespace lb {
     prev_err_.assign(servers_->size(), 0);
     success_rate_.assign(servers_->size(), 1);
     poller_ = std::make_unique<PolicyPoller>(*servers_, deps.transport, true,
-        [this](int server, const wire::Frame* frame) {
+        [this](int server, const wire::Frame* frame, clock_utils::TimePoint) {
           if (!frame) {
             std::lock_guard<std::mutex> lk(mu_);
             samples_[server] = {};

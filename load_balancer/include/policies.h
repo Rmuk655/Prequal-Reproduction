@@ -148,23 +148,27 @@ namespace lb {
   // Missing or older-than-2s samples fall back to a uniform healthy choice.
   class YarpPo2cPolicy : public Policy {
    public:
-    explicit YarpPo2cPolicy(const PolicyDeps& deps);
+    explicit YarpPo2cPolicy(const PolicyDeps& deps, size_t candidates = 2);
     ~YarpPo2cPolicy() override;
     int select() override;
-    std::string name() const override { return "yarp_po2c"; }
+    int select_observed(SelectionInfo* info) override;
+    std::string name() const override { return "yarp_po" + std::to_string(candidates_) + "c"; }
     void start() override;
     void stop() override;
     ProbeStats probe_stats() const override;
     void on_probe(int server, uint32_t rif,
-                  clock_utils::TimePoint now = clock_utils::now());
+                  clock_utils::TimePoint now = clock_utils::now(),
+                  clock_utils::TimePoint request_started = {});
     void on_rate(double qps) override;
 
    private:
     const std::vector<ServerInfo>* servers_;
     ServerState* state_;
+    size_t candidates_;
     struct Sample {
       uint32_t rif = 0;
       clock_utils::TimePoint received{};
+      clock_utils::TimePoint request_started{};
       bool valid = false;
     };
     std::mutex mu_;

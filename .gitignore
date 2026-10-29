@@ -41,3 +41,5 @@ results/ll-tie-controls/cells/
 !results/ll-tie-controls/server-distribution.csv
 results/ll-candidates/cells/
 !results/ll-candidates/server-distribution.csv
+results/stale_info_sweep/cells/
+results/stale_info_sweep/calibration/

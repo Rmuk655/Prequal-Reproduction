@@ -17,7 +17,7 @@ namespace lb {
   // 50ms total I/O deadline; route() only reads the policy's cached results.
   class PolicyPoller {
    public:
-    using Callback = std::function<void(int, const wire::Frame*)>;
+    using Callback = std::function<void(int, const wire::Frame*, clock_utils::TimePoint)>;
     PolicyPoller(const std::vector<ServerInfo>& servers,
                  std::shared_ptr<transport::Transport> transport,
                  bool telemetry, Callback callback);

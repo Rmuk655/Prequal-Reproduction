@@ -43,6 +43,13 @@ namespace lb {
     int previous_server = -1;
     std::vector<int> candidates;
     std::vector<int64_t> counts;
+    std::vector<int64_t> cache_rifs;
+    std::vector<int64_t> cache_age_us;
+    std::vector<int64_t> cache_age_upper_us;
+    int64_t selected_cache_rif = -1;
+    int64_t selected_cache_age_us = -1;
+    int64_t selected_cache_age_upper_us = -1;
+    bool cache_fallback = false;
     PoolSelection pool;
   };
 

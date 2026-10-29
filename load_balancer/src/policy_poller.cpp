@@ -103,7 +103,7 @@ namespace lb {
       for (size_t i = 0; i < servers_.size() && !stopping_; ++i) {
         auto& conn = connections[i];
         if (!conn) {
-          callback_(static_cast<int>(i), nullptr); // reset cumulative baselines on reconnect
+          callback_(static_cast<int>(i), nullptr, clock_utils::now()); // reset on reconnect
           if (transport_) conn = transport_->connect_timeout(servers_[i].endpoint, 50);
           if (conn) {
             int flags = fcntl(conn->fd(), F_GETFL, 0);
@@ -114,14 +114,15 @@ namespace lb {
         ++sent_;
         auto request = telemetry_ ? wire::make_telemetry(++id) : wire::make_probe(++id);
         wire::Frame response;
+        const auto began = clock_utils::now();
         if (!exchange(*conn, request, response, telemetry_)) {
           ++failed_;
           conn.reset();
-          callback_(static_cast<int>(i), nullptr);
+          callback_(static_cast<int>(i), nullptr, began);
           continue;
         }
         ++received_;
-        callback_(static_cast<int>(i), &response);
+        callback_(static_cast<int>(i), &response, began);
       }
       lk.lock();
       // Recompute the deadline after a rate change, without issuing an extra

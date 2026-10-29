@@ -107,6 +107,7 @@ TEST(factory_builds_every_policy) {
                                      "least_loaded_cyclic", "least_loaded_random"};
   for (int d = 1; d <= 10; ++d)
     if (d != 2) expected.push_back("ll_po" + std::to_string(d) + "c");
+  for (int d : {1, 3, 5, 10}) expected.push_back("yarp_po" + std::to_string(d) + "c");
   CHECK(names == expected);
   Fixture fx(3);
   for (const std::string& n : names) {
@@ -631,6 +632,69 @@ TEST(yarp_cached_total_rif_ttl_and_client_isolation) {
   p.on_probe(1, 100, now - std::chrono::seconds(3));
   auto counts = fx.counts(p, 1000);
   CHECK(counts[0] > 400 && counts[1] > 400);
+}
+
+TEST(yarp_power_of_n_selects_cached_minima_and_reports_cache_age_bounds) {
+  Fixture fx(10);
+  const auto received = clock_utils::now() - std::chrono::milliseconds(20);
+  const auto began = received - std::chrono::milliseconds(2);
+  for (int d : {1, 2, 3, 5, 10}) {
+    lb::YarpPo2cPolicy policy(fx.deps, d);
+    for (int server = 0; server < 10; ++server) {
+      policy.on_probe(server, server, received, began);
+      fx.state.on_send(server);
+    }
+    for (int i = 0; i < 50; ++i) {
+      lb::SelectionInfo info;
+      const int chosen = policy.select_observed(&info);
+      CHECK(!info.cache_fallback);
+      CHECK_EQ(info.candidates.size(), static_cast<size_t>(d));
+      CHECK_EQ(std::set<int>(info.candidates.begin(), info.candidates.end()).size(),
+               info.candidates.size());
+      CHECK_EQ(info.selected_cache_rif, *std::min_element(info.cache_rifs.begin(), info.cache_rifs.end()));
+      CHECK_EQ(info.selected_cache_rif, chosen);
+      CHECK_EQ(info.local_rif, fx.state.rif(chosen));
+      CHECK(info.selected_cache_age_us >= 20000);
+      CHECK_EQ(info.selected_cache_age_upper_us - info.selected_cache_age_us, 2000);
+      for (size_t j = 0; j < info.candidates.size(); ++j) {
+        CHECK_EQ(info.cache_rifs[j], info.candidates[j]);
+        CHECK_EQ(info.cache_age_upper_us[j] - info.cache_age_us[j], 2000);
+      }
+      if (d == 10) CHECK_EQ(chosen, 0);
+    }
+  }
+}
+
+TEST(yarp_unknown_and_expired_cache_is_explicit_and_two_choice_rng_is_preserved) {
+  Fixture fx(10);
+  lb::YarpPo2cPolicy empty(fx.deps, 10);
+  lb::SelectionInfo info;
+  empty.select_observed(&info);
+  CHECK(info.cache_fallback);
+  CHECK_EQ(info.selected_cache_rif, -1);
+  CHECK_EQ(info.selected_cache_age_us, -1);
+  CHECK_EQ(info.selected_cache_age_upper_us, -1);
+  for (auto rif : info.cache_rifs) CHECK_EQ(rif, -1);
+  auto expired = clock_utils::now() - std::chrono::seconds(3);
+  for (int server = 0; server < 10; ++server) empty.on_probe(server, server, expired);
+  empty.select_observed(&info);
+  CHECK(info.cache_fallback);
+  CHECK(info.selected_cache_age_us >= 3'000'000);
+
+  lb::YarpPo2cPolicy pair(fx.deps);
+  for (int server = 0; server < 10; ++server) pair.on_probe(server, server % 2);
+  std::mt19937_64 reference(lb::derive_seed(fx.deps.seed, lb::seed_stream::kPolicy));
+  for (int i = 0; i < 100; ++i) {
+    auto pick = lb::sample_without_replacement(10, 2, reference);
+    const int a = static_cast<int>(pick[0]), b = static_cast<int>(pick[1]);
+    int expected;
+    if (a % 2 == b % 2) {
+      std::uniform_int_distribution<int> coin(0, 1);
+      expected = coin(reference) ? a : b;
+    } else expected = a % 2 < b % 2 ? a : b;
+    CHECK_EQ(pair.select_observed(&info), expected);
+    CHECK(info.candidates == (std::vector<int>{a, b}));
+  }
 }
 
 TEST(yarp_polling_refreshes_cache_without_query_path_probes) {

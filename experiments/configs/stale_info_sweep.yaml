@@ -1,0 +1,33 @@
+# Dedicated full-core queueing workload; not a retuning of accepted paper figures.
+figure: "7"
+label: "Stale server-RIF cache sensitivity; 85% of calibrated nominal work capacity"
+servers: 10
+clients: 10
+client_processes: 10
+workers: 1
+allocation: 1.0
+burst: 1.0
+cost_mean: 2562.5
+cost_sd: 2562.5
+# ON and OFF both permit one core: isolate polling/candidate effects first.
+antagonist_on_ms: 2000
+antagonist_off_ms: 8000
+antagonist_multiplier: 1
+antagonist_pattern: "exponential"
+work_conserving: true
+retain_latency: false
+history_ms: 300
+phase_seconds: 100
+warmup_seconds: 10
+calibration_seconds: 20
+calibration_load: 0.05
+pool_size: 6
+r_probe: 3
+r_remove: 1
+repeats: 1
+loads: [0.85]
+policies: ["ll_po2c"]
+routing_diagnostics: true
+no_plot: true
+seed: 901
+port: 19000

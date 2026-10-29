@@ -12,6 +12,7 @@ namespace lb {
         "yarp_po2c", "linear", "c3", "least_loaded_cyclic", "least_loaded_random"};
     for (int count = 1; count <= 10; ++count)
       if (count != 2) names.push_back("ll_po" + std::to_string(count) + "c");
+    for (int count : {1, 3, 5, 10}) names.push_back("yarp_po" + std::to_string(count) + "c");
     return names;
   }
 
@@ -35,6 +36,12 @@ namespace lb {
     if (name == "least_loaded_cyclic" || name == "least_loaded_random")
       return std::make_unique<LeastLoadedPolicy>(deps, name);
     if (name == "ll_po2c") return std::make_unique<LlPo2cPolicy>(deps);
+    for (size_t count : {size_t{1}, size_t{3}, size_t{5}, size_t{10}}) {
+      if (name == "yarp_po" + std::to_string(count) + "c") {
+        if (!deps.transport) throw std::invalid_argument("make_policy: " + name + " needs deps.transport");
+        return std::make_unique<YarpPo2cPolicy>(deps, count);
+      }
+    }
     for (size_t count = 1; count <= 10; ++count) {
       if (count != 2 && name == "ll_po" + std::to_string(count) + "c")
         return std::make_unique<LlPo2cPolicy>(deps, count);

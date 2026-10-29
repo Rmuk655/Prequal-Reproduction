@@ -657,6 +657,105 @@ still scans health state and constructs a sampling index vector, so this is
 not an isolated benchmark of O(1) versus O(N) total selection CPU cost.
 No monotonic improvement, d=2 optimum or statistical significance is assumed.
 
+### Stale server-RIF information versus local choices
+
+The separate `experiments/configs/stale_info_sweep.yaml` profile gives each of
+ten pinned backend processes one worker and one full core of allocation/burst
+capacity. Work remains the existing positive-truncated normal CPU-hash workload
+(mean/sd parameters 2562.5 us). ON and OFF both permit one core, isolating cache
+effects before adding antagonist dynamics. Persistent TCP RPC, probe handling
+outside the work queue, ten client processes, physical-core placement, bounded
+child cleanup and five-second request deadlines are unchanged.
+This is a new queueing sensitivity experiment, not a change to accepted figures.
+
+```sh
+MPLBACKEND=Agg python -u -m experiments.stale_info_sweep \
+  --out results/stale_info_sweep
+MPLBACKEND=Agg python -m experiments.plot_stale_info \
+  --out results/stale_info_sweep
+```
+
+Default logical clients are ten; `--clients 10 20 50 100` extends the matrix
+without changing total offered QPS. The runner calibrates actual CPU/query once,
+then freezes 85% of nominal work capacity for every policy, d, interval and seed.
+It reports achieved CPU utilization rather than claiming exact 85% realized
+utilization or independently retuning QPS for each curve.
+One full-core worker per backend intentionally differs from the older LL
+comparison's ten-worker quarter-core backend model.
+
+For each client count and seed 901/902/903, run 35 YARP settings:
+d=1/2/3/5/10 crossed with requested intervals 0/10/50/100/250/500/1000 ms.
+Run LL-Po2C only once per client-count/seed, with no background polling.
+Thus defaults give 108 trials, not 210; four client counts give 432.
+Each trial has ten-second warmup and 90-second measurement. Fresh output
+directories must not exist; `--resume` requires identical source, binaries,
+configuration and scientific settings. Progress is checkpointed per cell.
+An incomplete trial directory is preserved and rejected rather than overwritten.
+Never run concurrently with another CPU experiment.
+
+The label 0 means near-instant requested polling, implemented as 1 ms by default
+(`--near-instant-ms`). It does not pass zero to the existing YARP setting:
+historical `--yarp-poll-ms 0` still means matched Prequal probing budget.
+Real sequential polling rounds can exceed the requested interval, especially
+when many logical clients share a CPU. No perfect-information/oracle mode is
+claimed. RPC overhead and generator CPU are part of the measured system;
+they can make the latency curve nonmonotonic even before stale state matters.
+
+YARP d candidates are distinct healthy servers sampled uniformly. Selection
+minimizes cached server-wide RIF, with uniform random ties. The legacy d=2
+sampling/tie RNG stream, two-second receipt-age TTL, and uniform healthy fallback
+when any sampled report is unavailable/expired are preserved. d=1 is random
+ranking but still pays the same all-server polling overhead as other YARP d
+values. LL-Po2C uses only client-local outstanding counts: immediately updated
+local accounting is not perfect or globally current server information.
+
+Raw per-request CSV appends sampled cache RIFs, receipt ages and upper age bounds,
+selected cached RIF/age bounds, and a fallback flag. For each probe, the true
+server measurement happens between the local request-start and response-receipt
+times. At selection, time since receipt is a lower bound on report age; time
+since request-start is an upper bound. These bounds use the client's monotonic
+clock and do not require clock synchronization across hosts. Unknown samples
+use -1, not a measured zero. Existing columns and raw timeout/error statuses are
+preserved. Raw server CSV keeps cumulative CPU, completed work and sampled RIF.
+
+`stale_info.json` records exact settings, source, binary hashes, calibration and
+per-cell manifests. `summary.csv` reports p50/p90/p99/p99.9 of the explicitly
+deadline-capped, failure-penalized metric: successful latency is capped at five
+seconds; any timeout, drop or error contributes five seconds. It separately
+reports successful-request p99 (unavailable if none succeed), deadline-miss
+rate (timeout status/request count), all-failure rate, successful throughput,
+dispatch delay, client CPU and measured worker CPU.
+Cache-age quantiles, unavailable/fallback fractions and selection checks are
+reported rather than silently presenting fallback as ordinary cached routing.
+
+Per-cell `rif-timeline.csv` aligns backend samples onto 250 ms fleet observation
+times using each server's latest preceding sample, excluding snapshots with a
+missing server or sample older than 500 ms. It reports per-server RIF, fleet
+maximum/mean and population variance across replicas. Summary reports p99/max
+of these sampled fleet maxima and mean/p99/max cross-replica variance.
+These are approximate aligned snapshots, not exact simultaneous or instantaneous
+peak queue measurements; the original server timelines remain available.
+
+`plot_stale_info.py` recomputes summaries from raw request/server CSVs. The main
+`stale-info-p99.png`/`.svg` uses log latency, requested polling interval on x,
+five marked YARP d curves, individual seed dots and one horizontal LL mean.
+LL shading is the range of its once-per-seed measurements, not a confidence
+interval. Additional charts show successful-request p99, p50/p90/p99.9,
+sampled fleet-max RIF p99, cross-replica RIF variance, deadline/all-failure rates,
+and measured selected cache receipt-age p99. Missing successful quantiles remain
+gaps; failure-limited quantiles are marked with crosses. Partial checkpoints
+require explicit `--allow-partial` and retain visible coverage labels.
+
+This tests whether the useful number of sampled choices changes with stale
+server-state information. It does not prove a supermarket-model theorem:
+the truncated-normal service distribution, finite fleet, RPCs and stale caches
+do not satisfy all assumptions of standard idealized models. Exponential p99
+degradation, a universally superior d=2, or YARP beating LL at short intervals
+are hypotheses, not acceptance criteria. More choices can improve decisions,
+or amplify attraction to an outdated low-RIF report. C3/Linear/Prequal could
+support separate pool-size/freshness studies, but their biased retained pools
+are not interchangeable with these uniformly sampled YARP candidates.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the

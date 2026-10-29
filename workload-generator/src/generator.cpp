@@ -748,7 +748,9 @@ namespace wg {
            "server_latency_us,service_time_us,rif_at_admission,logical_client,"
            "local_rif,minimum_ties,previous_server,candidate_counts,"
            "rif_limit,infinite_limit,pool_occupancy,pool_fallback,selected_hot,"
-           "selected_latency_us,selected_latency_stale,latency_rif_fallback,selected_probe_age_us\n";
+           "selected_latency_us,selected_latency_stale,latency_rif_fallback,selected_probe_age_us,"
+           "candidate_cache_rifs,candidate_cache_age_us,candidate_cache_age_upper_us,"
+           "selected_cache_rif,selected_cache_age_us,selected_cache_age_upper_us,cache_fallback\n";
     out << std::fixed << std::setprecision(1);
     for (const auto& r : records) {
       out << r.id << ',' << r.scheduled_us << ',' << r.server << ',' << r.cost << ','
@@ -765,7 +767,24 @@ namespace wg {
           << r.selection.pool.occupancy << ',' << r.selection.pool.fallback << ','
           << r.selection.pool.selected_hot << ',' << r.selection.pool.selected_latency_us << ','
           << r.selection.pool.selected_latency_stale << ',' << r.selection.pool.latency_rif_fallback
-          << ',' << r.selection.pool.selected_probe_age_us << '\n';
+          << ',' << r.selection.pool.selected_probe_age_us << ',';
+      for (size_t i = 0; i < r.selection.cache_rifs.size(); ++i) {
+        if (i) out << ';';
+        out << r.selection.cache_rifs[i];
+      }
+      out << ',';
+      for (size_t i = 0; i < r.selection.cache_age_us.size(); ++i) {
+        if (i) out << ';';
+        out << r.selection.cache_age_us[i];
+      }
+      out << ',';
+      for (size_t i = 0; i < r.selection.cache_age_upper_us.size(); ++i) {
+        if (i) out << ';';
+        out << r.selection.cache_age_upper_us[i];
+      }
+      out << ',' << r.selection.selected_cache_rif << ',' << r.selection.selected_cache_age_us
+          << ',' << r.selection.selected_cache_age_upper_us
+          << ',' << r.selection.cache_fallback << '\n';
     }
     out.flush();
     return static_cast<bool>(out);
