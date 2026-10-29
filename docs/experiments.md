@@ -657,6 +657,31 @@ still scans health state and constructs a sampling index vector, so this is
 not an isolated benchmark of O(1) versus O(N) total selection CPU cost.
 No monotonic improvement, d=2 optimum or statistical significance is assumed.
 
+The completed `results/ll-candidates` batch contains all 240 trials, with zero
+selection violations. Twelve requests timed out, all in d=1, 50 clients,
+90% load, seed 702; these outcomes remain in the capped latency metrics.
+The source was frozen at `03f9390` throughout measurement. The following
+three-seed mean p99 values illustrate the dominant first-to-second-choice
+improvement; the charts retain every d and all four quantiles.
+
+| Clients | Load | d=1 p99 (ms) | d=2 p99 (ms) | d=10 p99 (ms) |
+|---|---:|---:|---:|---:|
+| 10 | 70% | 1418.0 | 550.1 | 508.9 |
+| 10 | 90% | 2120.5 | 560.3 | 534.7 |
+| 20 | 70% | 1470.5 | 568.3 | 564.6 |
+| 20 | 90% | 2269.9 | 645.2 | 579.7 |
+| 50 | 70% | 1501.6 | 698.8 | 677.6 |
+| 50 | 90% | 2321.7 | 919.2 | 818.4 |
+| 100 | 70% | 1353.2 | 828.8 | 846.9 |
+| 100 | 90% | 2152.0 | 1159.6 | 1088.7 |
+
+Two choices reduce mean p99 by approximately 39-74% relative to one in these
+settings. Additional choices generally have much smaller effects; the lowest
+tested mean is not consistently at d=2 or d=10. Three seeds do not establish
+significance of small differences. These are client-local decisions on the
+historical antagonist/backend profile, not an idealized supermarket-model
+proof or results from the distinct stale-information profile below.
+
 ### Stale server-RIF information versus local choices
 
 The separate `experiments/configs/stale_info_sweep.yaml` profile gives each of
