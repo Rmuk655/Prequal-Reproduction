@@ -537,6 +537,32 @@ as the explanation here. These results concern the current LL tie rule and
 initialization, not a proof that every full-scan least-loaded implementation
 must lose as client count increases. Neither rule was modified for this batch.
 
+### LL tie controls
+
+The approved LL tie controls use `least_loaded_cyclic` (strictly forward cyclic
+ties, independently seeded initial offsets), `least_loaded_random` (uniform
+among all minimum-RIF ties), and unchanged `ll_po2c`. The historical
+`least_loaded` bidirectional rule and its results are not overwritten.
+Initial cyclic offsets are recorded as `initial_previous_server` alongside
+the first destination. Selection diagnostics do not draw additional randomness.
+
+```sh
+MPLBACKEND=Agg python -u -m experiments.compare_ll_clients \
+  --out results/ll-tie-controls --tie-controls \
+  --calibration-from results/ll-client-count/comparison.json
+```
+
+This is 72 trials: three rules, four logical-client counts (10/25/50/100),
+two loads (.7/.9), and three seeds (701-703), each with 10-second warmup and
+90-second measurement. It reuses nominal capacity 606.3184712146715 QPS and
+alpha 41097 us, without calibration. Aggregate QPS stays fixed at
+424.42292985027 and 545.68662409320. Ten client processes, ten backends, ten
+workers per backend, work distribution, CPU placement, and antagonist settings
+match the original comparison. Both supplemental correction flags are explicitly
+off: changing the server model would confound this tie-rule comparison.
+Fresh Po2C controls expose session drift. Run this batch only after supplemental
+CPU experiments finish; never overlap their load.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the

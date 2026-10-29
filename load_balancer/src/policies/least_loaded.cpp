@@ -2,13 +2,20 @@
 
 #include <algorithm>
 #include <limits>
+#include <utility>
 
 #include "candidate_selection.h"
 
 namespace lb {
 
-  LeastLoadedPolicy::LeastLoadedPolicy(const PolicyDeps& deps)
-      : servers_(deps.servers), state_(deps.state) {}
+  LeastLoadedPolicy::LeastLoadedPolicy(const PolicyDeps& deps, std::string mode)
+      : servers_(deps.servers), state_(deps.state), mode_(std::move(mode)),
+        rng_(derive_seed(deps.seed, seed_stream::kPolicy)) {
+    if (mode_ == "least_loaded_cyclic" && !servers_->empty()) {
+      std::uniform_int_distribution<int> offset(0, static_cast<int>(servers_->size()) - 1);
+      last_ = offset(rng_);
+    }
+  }
 
   int LeastLoadedPolicy::select() {
     return select_observed(nullptr);
@@ -44,6 +51,11 @@ namespace lb {
       info->previous_server = last_;
     }
     int chosen = ties[0];
+    if (mode_ == "least_loaded_random") {
+      chosen = pick_uniform(ties, rng_);
+      last_ = chosen;
+      return chosen;
+    }
     int nearest = static_cast<int>(servers_->size()) + 1;
     for (int i : ties) {
       if (i == last_ && ties.size() > 1) continue;
@@ -52,7 +64,7 @@ namespace lb {
         int n = static_cast<int>(servers_->size());
         int forward = (i - last_ + n) % n;
         int backward = (last_ - i + n) % n;
-        distance = std::min(forward, backward);
+        distance = mode_ == "least_loaded_cyclic" ? forward : std::min(forward, backward);
       }
       if (distance < nearest) {
         nearest = distance;

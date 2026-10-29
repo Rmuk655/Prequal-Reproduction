@@ -78,7 +78,7 @@ namespace {
 // ---------------------------------------------------------------- factory
 
 TEST(ll_selection_diagnostics_preserve_choices_and_observe_actual_candidates) {
-  for (const std::string name : {"least_loaded", "ll_po2c"}) {
+  for (const std::string name : {"least_loaded", "least_loaded_cyclic", "least_loaded_random", "ll_po2c"}) {
     Fixture fx(10);
     auto plain = lb::make_policy(name, fx.deps);
     auto observed = lb::make_policy(name, fx.deps);
@@ -90,9 +90,9 @@ TEST(ll_selection_diagnostics_preserve_choices_and_observe_actual_candidates) {
       REQUIRE(!info.counts.empty());
       CHECK_EQ(info.local_rif, *std::min_element(info.counts.begin(), info.counts.end()));
       CHECK_EQ(info.minimum_ties, std::count(info.counts.begin(), info.counts.end(), info.local_rif));
-      CHECK_EQ(info.candidates.size(), name == "least_loaded" ? 10u : 2u);
+      CHECK_EQ(info.candidates.size(), name == "ll_po2c" ? 2u : 10u);
       if (name == "least_loaded") CHECK_EQ(info.previous_server, previous);
-      else CHECK(info.candidates[0] != info.candidates[1]);
+      else if (name == "ll_po2c") CHECK(info.candidates[0] != info.candidates[1]);
       previous = chosen;
       fx.state.on_send(chosen);
     }
@@ -102,7 +102,8 @@ TEST(ll_selection_diagnostics_preserve_choices_and_observe_actual_candidates) {
 TEST(factory_builds_every_policy) {
   std::vector<std::string> names = lb::policy_names();
   CHECK(names == (std::vector<std::string>{"random", "round_robin", "wrr", "least_loaded",
-                                           "ll_po2c", "prequal", "yarp_po2c", "linear", "c3"}));
+                                           "ll_po2c", "prequal", "yarp_po2c", "linear", "c3",
+                                           "least_loaded_cyclic", "least_loaded_random"}));
   Fixture fx(3);
   for (const std::string& n : names) {
     auto p = lb::make_policy(n, fx.deps);
@@ -113,6 +114,32 @@ TEST(factory_builds_every_policy) {
     lb::ProbeStats ps = p->probe_stats();
     CHECK_EQ(ps.sent, 0u);
   }
+}
+
+TEST(forward_cyclic_ties_visit_every_server_and_have_seeded_initial_offsets) {
+  std::set<int> initial;
+  for (uint64_t seed = 0; seed < 30; ++seed) {
+    Fixture fx(10);
+    fx.deps.seed = seed;
+    auto policy = lb::make_policy("least_loaded_cyclic", fx.deps);
+    lb::SelectionInfo info;
+    const int first = policy->select_observed(&info);
+    initial.insert(first);
+    CHECK_EQ(first, (info.previous_server + 1) % 10);
+    for (int i = 1; i < 30; ++i) CHECK_EQ(policy->select(), (first + i) % 10);
+  }
+  CHECK(initial.size() > 5);
+}
+
+TEST(random_ties_sample_all_minima_without_choosing_more_loaded_servers) {
+  Fixture fx(5);
+  fx.state.on_send(1);
+  fx.state.on_send(3);
+  auto policy = lb::make_policy("least_loaded_random", fx.deps);
+  const auto counts = fx.counts(*policy, 30000);
+  CHECK_EQ(counts[1], 0);
+  CHECK_EQ(counts[3], 0);
+  for (int server : {0, 2, 4}) CHECK(counts[server] > 9500 && counts[server] < 10500);
 }
 
 TEST(factory_rejects_bad_input) {

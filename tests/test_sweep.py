@@ -136,6 +136,44 @@ class SweepTests(unittest.TestCase):
         row.update(candidate_counts="0:0;0:0", minimum_ties=2)
         self.assertEqual(ll_clients.selection_checks([row], "ll_po2c", 3)["selection_violations"], 1)
 
+    def test_tie_control_checks_distinguish_forward_and_random_minimum_choices(self):
+        row = {"candidate_counts": "0:0;1:0;2:0", "local_rif": 0,
+               "minimum_ties": 3, "previous_server": 1, "server": 2}
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded_cyclic", 3)["selection_violations"], 0)
+        row["server"] = 0
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded_cyclic", 3)["selection_violations"], 1)
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded_random", 3)["selection_violations"], 0)
+        row["candidate_counts"] = "0:1;1:0;2:0"
+        row["minimum_ties"] = 2
+        self.assertEqual(ll_clients.selection_checks([row], "least_loaded_random", 3)["selection_violations"], 1)
+
+    def test_tie_control_matrix_reuses_frozen_calibration_and_historical_cpu_model(self):
+        observed = []
+        frozen = {"nominal_qps": 606.3184712146715, "alpha_us": 41097}
+
+        def run(args, calibration):
+            observed.append((args.clients, args.client_processes, args.policies[0],
+                             args.loads[0], args.repeat_seeds[0], calibration,
+                             args.retain_latency, args.work_conserving))
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory) / "reference.json"
+            reference.write_text(json.dumps({"calibration": frozen}))
+            with patch.object(ll_clients.runner, "calibrate") as calibrate, \
+                 patch.object(ll_clients.runner, "run", side_effect=run), \
+                 patch.object(ll_clients, "diagnostics", return_value=({"p99_us": 1000}, [], [], [])), \
+                 patch.object(ll_clients, "plot"):
+                ll_clients.main(["--out", str(Path(directory) / "controls"),
+                                 "--tie-controls", "--calibration-from", str(reference)])
+            calibrate.assert_not_called()
+        self.assertEqual(len(observed), 72)
+        self.assertEqual({row[:5] for row in observed},
+                         {(clients, 10, policy, load, seed) for clients in (10, 25, 50, 100)
+                          for policy in ("least_loaded_cyclic", "least_loaded_random", "ll_po2c")
+                          for load in (.7, .9) for seed in (701, 702, 703)})
+        self.assertTrue(all(row[5] == frozen and row[6:] == (False, False) for row in observed))
+
     def test_logical_client_matrix_reuses_one_calibration_and_fixed_process_count(self):
         observed = []
 

@@ -37,3 +37,5 @@ results/supplemental-corrected/cells/
 results/supplemental-corrected/pilots/
 results/supplemental-corrected/calibration-0/
 results/supplemental-corrected/calibration-5/
+results/ll-tie-controls/cells/
+!results/ll-tie-controls/server-distribution.csv

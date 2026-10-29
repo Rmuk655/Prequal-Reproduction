@@ -108,20 +108,22 @@ namespace lb {
     clock_utils::TimePoint last_recompute_;
   };
 
-  // Lowest client-local RIF; ties go to the circular-nearest server to the
-  // last choice, skipping that choice when another tied server exists.
+  // Lowest client-local RIF; historical bidirectional, forward-cyclic, or
+  // uniform-random ties. Only forward-cyclic seeds the initial ring position.
   class LeastLoadedPolicy : public Policy {
    public:
-    explicit LeastLoadedPolicy(const PolicyDeps& deps);
+    explicit LeastLoadedPolicy(const PolicyDeps& deps, std::string mode = "least_loaded");
     int select() override;
     int select_observed(SelectionInfo* info) override;
-    std::string name() const override { return "least_loaded"; }
+    std::string name() const override { return mode_; }
 
    private:
     const std::vector<ServerInfo>* servers_;
     ServerState* state_;
     std::mutex mu_;
     int last_ = -1;
+    std::string mode_;
+    std::mt19937_64 rng_;
   };
 
   // Power of two choices: two distinct random healthy servers, lower

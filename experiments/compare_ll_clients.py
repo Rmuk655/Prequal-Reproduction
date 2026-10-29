@@ -25,13 +25,16 @@ def selection_checks(rows, policy, servers):
         valid = (chosen in ties and minimum == int(row["local_rif"]) and
                  len(ties) == int(row["minimum_ties"]) and
                  len(candidates) == len(set(candidates)))
-        if policy == "least_loaded":
+        if policy in ("least_loaded", "least_loaded_cyclic"):
             previous = int(row["previous_server"])
             eligible = [s for s in ties if s != previous or len(ties) == 1]
-            expected = min(eligible, key=lambda s: min((s - previous) % servers,
-                                                      (previous - s) % servers)) if previous >= 0 else ties[0]
+            def distance(server):
+                forward = (server - previous) % servers
+                return forward if policy == "least_loaded_cyclic" else min(
+                    forward, (previous - server) % servers)
+            expected = min(eligible, key=distance) if previous >= 0 else ties[0]
             valid &= chosen == expected
-        else:
+        elif policy != "least_loaded_random":
             valid &= len(candidates) == 2
         violations += not valid
         if len(ties) > 1:
@@ -117,6 +120,7 @@ def diagnostics(manifest):
         logical_rows.append({
             "logical_client": client, "requests": len(selected),
             "first_server": int(min(full, key=lambda r: int(r["scheduled_us"]))["server"]) if full else None,
+            "initial_previous_server": int(min(full, key=lambda r: int(r["scheduled_us"]))["previous_server"]) if full else None,
             "successful_requests": sum(int(r["status"]) == 0 for r in selected),
         })
     # Coincidences use dispatch time, unlike arrival-cohort latency percentiles.
@@ -148,8 +152,11 @@ def plot(output, state):
     loads = state["settings"]["loads"]
     fig, axes = plt.subplots(1, len(loads), figsize=(5 * len(loads), 4), squeeze=False)
     for ax, load in zip(axes[0], loads):
-        for policy, label, color in (("least_loaded", "LL", "#4488cc"),
-                                     ("ll_po2c", "LL-Po2C", "#ee8833")):
+        variants = ([("least_loaded_cyclic", "LL forward cyclic", "#4488cc"),
+                     ("least_loaded_random", "LL random ties", "#55aa44"),
+                     ("ll_po2c", "LL-Po2C", "#ee8833")] if state["settings"].get("tie_controls") else
+                    [("least_loaded", "LL", "#4488cc"), ("ll_po2c", "LL-Po2C", "#ee8833")])
+        for policy, label, color in variants:
             values = []
             for clients in state["settings"]["clients"]:
                 tails = [cell["summary"]["p99_us"] / 1000 for cell in state["cells"]
@@ -163,7 +170,7 @@ def plot(output, state):
         ax.set_ylim(bottom=0)
         ax.legend()
     fig.tight_layout()
-    analysis.save_plot(fig, output, "ll-client-count")
+    analysis.save_plot(fig, output, "ll-tie-controls" if state["settings"].get("tie_controls") else "ll-client-count")
     plt.close(fig)
 
 
@@ -176,7 +183,11 @@ def main(argv=None):
     parser.add_argument("--measurement-seconds", type=float, default=90)
     parser.add_argument("--warmup-seconds", type=float, default=10)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--tie-controls", action="store_true")
+    parser.add_argument("--calibration-from", type=Path)
     args = parser.parse_args(argv)
+    if args.tie_controls and args.calibration_from is None:
+        args.calibration_from = runner.ROOT / "results/ll-client-count/comparison.json"
     if (any(c < 10 or c > 1000 for c in args.clients) or len(set(args.clients)) != len(args.clients)
             or any(s < 0 for s in args.seeds) or len(set(args.seeds)) != len(args.seeds)
             or any(not math.isfinite(x) or x <= 0 for x in args.loads)
@@ -186,7 +197,8 @@ def main(argv=None):
         parser.error("invalid client counts, seeds, loads or measurement windows")
     output = args.out.resolve()
     path = output / "comparison.json"
-    settings = {k: v for k, v in vars(args).items() if k not in ("out", "resume")}
+    settings = {k: str(v.resolve()) if isinstance(v, Path) else v
+                for k, v in vars(args).items() if k not in ("out", "resume")}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner.ROOT, text=True).strip()
     if args.resume:
         state = json.loads(path.read_text())
@@ -202,6 +214,7 @@ def main(argv=None):
         "--routing-diagnostics", "--no-plot",
     ])
     base.clients = base.servers = base.workers = 10
+    base.retain_latency = base.work_conserving = False
     base.antagonist_pattern, base.antagonist_multiplier = "exponential", 8
     base.antagonist_on_ms, base.antagonist_off_ms = 2000, 8000
     base.repeats = 1
@@ -209,12 +222,20 @@ def main(argv=None):
     base.warmup_seconds = args.warmup_seconds
     try:
         state.pop("error", None)
+        if args.calibration_from:
+            frozen = json.loads(args.calibration_from.read_text())["calibration"]
+            if "calibration" in state and state["calibration"] != frozen:
+                raise ValueError("saved calibration differs from the requested frozen reference")
+            state["calibration"] = frozen
+            state["calibration_source"] = str(args.calibration_from.resolve())
         if "calibration" not in state:
             state["calibration"] = runner.calibrate(base, output, runner.placement(10))
             runner.write_manifest(path, state)
         state["status"] = "running"
+        policies = ("least_loaded_cyclic", "least_loaded_random", "ll_po2c") if args.tie_controls else (
+            "least_loaded", "ll_po2c")
         jobs = [(clients, policy, load, seed) for clients in args.clients
-                for policy in ("least_loaded", "ll_po2c") for load in args.loads for seed in args.seeds]
+                for policy in policies for load in args.loads for seed in args.seeds]
         random.Random(709).shuffle(jobs)
         for clients, policy, load, seed in jobs:
             key = {"clients": clients, "policy": policy, "load": load, "seed": seed}

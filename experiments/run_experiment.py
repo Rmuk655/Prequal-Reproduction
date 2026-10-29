@@ -336,7 +336,8 @@ def run(args, calibration=None):
     if not args.loads or any(not math.isfinite(x) or x <= 0 for x in args.loads):
         raise ValueError("loads must be finite and positive")
     if len(set(args.loads)) != len(args.loads) or not args.policies or (
-        len(set(args.policies)) != len(args.policies) or set(args.policies) - set(POLICIES)
+        len(set(args.policies)) != len(args.policies) or
+        set(args.policies) - set(POLICIES + ["least_loaded_cyclic", "least_loaded_random"])
     ):
         raise ValueError("loads/policies must be unique and policies must be known")
     if args.figure == "7" and not args.no_plot and (
@@ -476,7 +477,8 @@ def options(argv=None):
     parser.add_argument("--repeat-seeds", type=int, nargs="+")
     parser.add_argument("--label", default="", help="additional Figure 7 chart label")
     parser.add_argument("--loads", type=float, nargs="+", default=[.7, .9])
-    parser.add_argument("--policies", choices=POLICIES, nargs="+", default=POLICIES)
+    parser.add_argument("--policies", choices=POLICIES + ["least_loaded_cyclic", "least_loaded_random"],
+                        nargs="+", default=POLICIES)
     parser.add_argument("--no-plot", action="store_true", help="write summaries only for partial sweeps")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--port", type=int, default=19000)
