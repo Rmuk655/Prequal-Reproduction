@@ -563,6 +563,43 @@ off: changing the server model would confound this tie-rule comparison.
 Fresh Po2C controls expose session drift. Run this batch only after supplemental
 CPU experiments finish; never overlap their load.
 
+The batch in `results/ll-tie-controls` is complete: all 72 trials, zero request
+failures, zero selection-rule violations, and exactly the original frozen
+calibration. `ll-tie-controls.png`/`.svg` show individual seeds and three-seed
+mean p99. Raw observations remain local; checkpoint and aggregate CSVs retain
+request shares, initial offsets, local/admission RIF and coincidence counts.
+
+| Logical clients | Forward-cyclic p99 70% / 90% (ms) | Random-tie p99 70% / 90% (ms) | LL-Po2C p99 70% / 90% (ms) |
+|---|---:|---:|---:|
+| 10 | 523.4 / 507.3 | 511.4 / 504.1 | 536.6 / 549.0 |
+| 25 | 675.8 / 732.1 | 578.0 / 607.6 | 592.0 / 702.7 |
+| 50 | 942.8 / 1129.9 | 673.8 / 828.1 | 698.0 / 871.8 |
+| 100 | 1203.1 / 1755.2 | 800.6 / 1161.5 | 811.3 / 1160.5 |
+
+Random ties remove the earlier large LL-versus-Po2C gap; at 100 clients/90%
+they are effectively tied in these point estimates. Three seeds do not
+establish that small differences are significant. Forward-cyclic LL also
+avoids the historical server-zero/one concentration, but still has worse
+tails as client count rises. Aggregate fairness alone therefore does not
+explain the rankings: across all configurations, the three-seed mean share
+of each trial's busiest server is at most 11.1%.
+
+For both full-scan LL variants, selected local RIF p99 remains zero. At
+100 clients/90%, actual admission RIF p99 averages 71 for cyclic, 42.7 for
+random ties, and 43 for Po2C. Local counters therefore still miss substantial
+server-side outstanding work. The simple 1 ms coincidence metric does not
+explain cyclic's loss: the fraction of all server/time bins containing two
+or more distinct clients is .140%/.150%/.145% respectively in that setting.
+Longer-timescale causal synchronization has not been established.
+
+Successful completion rates track the frozen offered load. Across all trials,
+dispatch p99 is at most .37 ms and client CPU below .086 core equivalents;
+generator saturation is not supported. Fresh Po2C mean p99 values are roughly
+4-11% lower than the historical controls despite matching settings, so do not
+attribute every cross-session improvement to the new tie rules. These results
+remain measurements of the historical backend model, not the corrected
+supplemental model or proof of the paper's policy ordering.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the
