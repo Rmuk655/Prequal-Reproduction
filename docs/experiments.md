@@ -667,6 +667,12 @@ effects before adding antagonist dynamics. Persistent TCP RPC, probe handling
 outside the work queue, ten client processes, physical-core placement, bounded
 child cleanup and five-second request deadlines are unchanged.
 This is a new queueing sensitivity experiment, not a change to accepted figures.
+The single full-core worker uses the existing non-reservation path
+(`work_conserving: false`): its available rate is always one, so no fractional
+CPU sleeps are needed. The aggregate reservation path's per-slice timer overhead
+otherwise limits one-worker throughput even at rate one. The initial
+`results/smoke-stale-info` smoke preserves this diagnostic; it is not an
+85%-utilization measurement or a full experiment result.
 
 ```sh
 MPLBACKEND=Agg python -u -m experiments.stale_info_sweep \

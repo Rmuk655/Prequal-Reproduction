@@ -14,7 +14,8 @@ antagonist_on_ms: 2000
 antagonist_off_ms: 8000
 antagonist_multiplier: 1
 antagonist_pattern: "exponential"
-work_conserving: true
+# One worker has the entire core; avoid fractional-capacity reservation sleeps.
+work_conserving: false
 retain_latency: false
 history_ms: 300
 phase_seconds: 100

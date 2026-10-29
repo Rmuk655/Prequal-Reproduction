@@ -79,7 +79,7 @@ def main(argv=None):
     if (base.figure != "7" or base.servers != 10 or base.client_processes != 10 or base.repeats != 1
             or base.loads != [.85] or not base.no_plot or not base.routing_diagnostics
             or base.allocation != 1 or base.burst != 1 or base.antagonist_multiplier != 1
-            or not base.work_conserving or base.retain_latency or base.workers != 1):
+            or base.work_conserving or base.retain_latency or base.workers != 1):
         raise ValueError("stale sweep requires its full-core, one-worker, fixed .85-load profile")
     base.phase_seconds = args.measurement_seconds + args.warmup_seconds
     base.warmup_seconds = args.warmup_seconds

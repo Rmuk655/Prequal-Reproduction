@@ -19,7 +19,7 @@ class StaleInfoTests(unittest.TestCase):
             self.assertEqual(options.loads, [.85])
             self.assertEqual(options.workers, 1)
             self.assertEqual(options.allocation, 1)
-            self.assertTrue(options.work_conserving)
+            self.assertFalse(options.work_conserving)
             observed.append((options.clients, options.policies[0],
                              options.yarp_poll_ms, options.repeat_seeds[0]))
             directory = Path(options.out)
