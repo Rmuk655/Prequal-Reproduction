@@ -12,6 +12,18 @@ from experiments import supplemental
 
 
 class SweepTests(unittest.TestCase):
+    def test_supplemental_resume_extends_only_budget_and_records_reviewed_source(self):
+        settings = {"budget_hours": 6, "figures": ["9"], "seeds": [801]}
+        state = {"settings": settings.copy(), "source_commit": "old"}
+        with self.assertRaisesRegex(ValueError, "reviewed-resume-source"):
+            supplemental.prepare_resume(state, {**settings, "budget_hours": 10}, "new", None)
+        supplemental.prepare_resume(state, {**settings, "budget_hours": 10}, "new", "old")
+        self.assertEqual(state["source_history"], ["old", "new"])
+        self.assertEqual(state["settings"]["budget_hours"], 10)
+        for changed in ({**settings, "budget_hours": 9}, {**settings, "budget_hours": 10, "seeds": [802]}):
+            with self.assertRaises(ValueError):
+                supplemental.prepare_resume(state, changed, "new", None)
+
     def test_supplemental_profiles_cover_paper_grids_without_invalid_reuse(self):
         profiles = supplemental.profiles()
         self.assertEqual(len(profiles), 48)

@@ -588,11 +588,11 @@ and alpha; alpha is not refitted for individual Linear coefficients.
 
 Every measurement reports actual CPU again. The absolute tolerance is five
 percentage points of allocation; misses are retained and explicitly marked
-`cpu_target_met=false`. In the corrected batch, a miss triggers up to two
+`cpu_target_met=false`. In the corrected batch, a miss triggers up to four
 same-seed retries, adjusting only QPS by target/observed CPU. Each attempt has
 constant QPS, and every attempt's summary and histogram remains in the
 checkpoint, raw files and `attempts.csv`. Final-cell plots use the first
-CPU-valid attempt, or the third attempt with an explicit warning if none
+CPU-valid attempt, or the fifth attempt with an explicit warning if none
 meets the target. No latency ranking enters this control decision.
 Missing the target in all three pilots emits an explicit warning and records
 `pilot_target_met=false`; that independent seed cannot establish the CPU of
@@ -645,7 +645,17 @@ remain blank; black triangles identify settings with a measured CPU-target
 miss. Out-of-tolerance observations remain included and flagged.
 
 The driver saves progress after every pilot and trial. Resume with identical
-arguments plus `--resume` and the same committed source. Incomplete trial
+experiment arguments plus `--resume`; the total `--budget-hours` may increase
+(up to 24 hours), without restarting completed CPU-valid cells. Completed
+CPU misses remain eligible for the remaining bounded attempts. The original
+six-hour cap is not a completion criterion.
+
+Source changes normally reject resumption. After explicitly reviewing a change
+for scientific compatibility, `--reviewed-resume-source OLD_COMMIT` authorizes
+that exact prior commit; the checkpoint records both commits in `source_history`,
+and individual trial manifests retain their actual source. This is not permission
+to combine measurements after workload, backend, or policy semantics change.
+Incomplete trial
 directories are preserved and must be moved aside before retrying; completed
 measurements are never overwritten.
 

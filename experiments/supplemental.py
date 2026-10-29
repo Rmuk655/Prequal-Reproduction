@@ -20,6 +20,21 @@ from metrics import analysis
 PROBE_RATES = [4, 2 * math.sqrt(2), 2, math.sqrt(2), 1, 1 / math.sqrt(2), .5]
 QUANTILES = [0] + [.9 ** i for i in range(10, 0, -1)] + [.99, .999, 1]
 LAMBDAS = [.769, .785, .801, .817, .834, .868, .886, .904, .922, .941, .960, .980, 1]
+MAX_ATTEMPTS = 5
+
+
+def prepare_resume(state, settings, commit, reviewed_source):
+    previous = state["settings"]
+    if ({k: v for k, v in previous.items() if k != "budget_hours"} !=
+            {k: v for k, v in settings.items() if k != "budget_hours"} or
+            settings["budget_hours"] < previous["budget_hours"]):
+        raise ValueError("resume requires the same experiment settings and a nondecreasing budget")
+    if state["source_commit"] != commit:
+        if reviewed_source != state["source_commit"]:
+            raise ValueError("changed source requires explicit --reviewed-resume-source OLD_COMMIT")
+        state.setdefault("source_history", [state["source_commit"]]).append(commit)
+        state["source_commit"] = commit
+    state["settings"] = settings
 
 
 def profiles():
@@ -265,19 +280,20 @@ def main(argv=None):
     parser.add_argument("--budget-hours", type=float, default=6)
     parser.add_argument("--smoke", action="store_true", help="representative points plus both Figure 9 endpoints")
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--reviewed-resume-source", help="previous commit explicitly reviewed for compatible resumption")
     args = parser.parse_args(argv)
     if (not all(math.isfinite(v) for v in (args.measurement_seconds, args.warmup_seconds, args.budget_hours))
-            or args.measurement_seconds < 1 or args.warmup_seconds < 0 or not 0 < args.budget_hours <= 6
+            or args.measurement_seconds < 1 or args.warmup_seconds < 0 or not 0 < args.budget_hours <= 24
             or any(seed < 0 for seed in args.seeds) or len(set(args.seeds)) != len(args.seeds)
             or len(set(args.figures)) != len(args.figures)):
         parser.error("invalid durations, budget, seeds or figures")
     output = args.out.resolve()
-    settings = {k: v for k, v in vars(args).items() if k not in ("out", "resume")}
+    settings = {k: v for k, v in vars(args).items()
+                if k not in ("out", "resume", "reviewed_resume_source")}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner.ROOT, text=True).strip()
     if args.resume:
         state = json.loads((output / "supplemental.json").read_text())
-        if state["source_commit"] != commit or state["settings"] != settings:
-            raise ValueError("resume requires the same source commit and settings")
+        prepare_resume(state, settings, commit, args.reviewed_resume_source)
     else:
         output.mkdir(parents=True, exist_ok=False)
         state = {"source_commit": commit, "settings": settings, "cells": {}, "profiles": {},
@@ -315,8 +331,12 @@ def main(argv=None):
         state["status"] = "running"
         for profile, seed in jobs:
             key = identity([profile, seed])
-            if key in state["cells"] and state["cells"][key]["status"] != "adjusting_cpu":
-                continue
+            if key in state["cells"]:
+                saved = state["cells"][key]
+                if saved["status"] == "complete" and saved["summary"]["cpu_target_met"]:
+                    continue
+                if len(saved.get("attempts", [])) >= MAX_ATTEMPTS:
+                    continue
             print(f"Supplemental figure={profile['figure']} step={profile['step'] + 1} "
                   f"inclusive={profile['hcl_inclusive']} seed={seed}", flush=True)
             config = copy.deepcopy(base)
@@ -347,7 +367,8 @@ def main(argv=None):
                       "bounded retries are required", flush=True)
             cell = state["cells"].setdefault(key, {
                 "profile": profile, "seed": seed, "status": "adjusting_cpu", "attempts": []})
-            while len(cell["attempts"]) < 3:
+            cell["status"] = "adjusting_cpu"
+            while len(cell["attempts"]) < MAX_ATTEMPTS:
                 check_time(args.measurement_seconds + args.warmup_seconds + 45)
                 previous_attempt = cell["attempts"][-1] if cell["attempts"] else None
                 qps = (previous_attempt["summary"]["offered_qps"] * profile["target_cpu"] /
@@ -370,7 +391,7 @@ def main(argv=None):
                                          "manifest": str(directory / "manifest.json")})
                 cell.update(summary=summary, histograms=histograms,
                             manifest=str(directory / "manifest.json"))
-                if summary["cpu_target_met"] or len(cell["attempts"]) == 3:
+                if summary["cpu_target_met"] or len(cell["attempts"]) == MAX_ATTEMPTS:
                     cell["status"] = "complete"
                 else:
                     print(f"CPU target deviation retained; retrying with CPU-adjusted QPS: "
