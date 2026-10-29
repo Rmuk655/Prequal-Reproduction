@@ -685,6 +685,95 @@ Incomplete trial
 directories are preserved and must be moved aside before retrying; completed
 measurements are never overwritten.
 
+### Completed corrected supplemental measurements
+
+`results/supplemental-corrected` contains all 144 accepted trials, each within
+five percentage points of its CPU target, with no measured request failures
+or selected zero-latency estimates. There were 230 measurement attempts;
+the 86 CPU-target misses remain in the checkpoint and `attempts.csv`.
+The original six-hour segment was resumed, preserving completed CPU-valid
+cells. Accumulated driver runtime was approximately 7.14 hours.
+
+Charts are `figure8`, `figure9` (strict HCL), `figure9-inclusive`, and
+`figure10` (Appendix A), each in PNG/SVG format. Results below are three-seed
+means of per-trial p99, not pooled percentiles or confidence intervals.
+
+| Figure 8 probes/query | 4 | 2.828 | 2 | 1.414 | 1 | .707 | .5 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| p99 (ms) | 97.10 | 111.54 | 123.97 | 142.38 | 248.50 | 195.40 | 249.64 |
+
+Lower probing generally hurts latency, especially near one probe per query,
+but the curve is neither flat above one nor monotonic below it.
+
+| Figure 9 HCL | Q=0 | Lowest tested mean | Q=.99 | Q=.999 | Q=1 |
+|---|---:|---:|---:|---:|---:|
+| Strict p99 (ms) | 118.41 | 100.35 at Q=.6561 | 254.74 | 354.89 | 485.09 |
+| Inclusive p99 (ms) | 118.71 | 106.32 at Q=.9 | 187.58 | 253.97 | 488.43 |
+
+Latency-only control is worse, and increasing latency preference shifts CPU
+towards fast replicas. The paper's numerical optimum near Q=.99 is not
+reproduced. Backend RIF p50 is zero, unlike the paper's example of five.
+At inclusive Q=.59049, approximately 49% of selections are hot and 46% of
+observed finite limits are zero; the paper's nearly-always-cold argument for
+a 16-entry pool does not describe this six-entry, low-concurrency setting.
+
+Appendix A's lowest tested mean p99 is 119.84 ms at lambda=.960, versus
+201.13 ms for pure RIF at lambda=1. This does not reproduce the paper's
+improvement towards pure RIF. Both cells are CPU-valid, but their observed
+mean CPU differs (.9044 versus .9297 allocations); three seeds do not
+establish a causal effect size or a precise optimum.
+
+The CPU heatmap uses 250 ms worker-counter differences, expressed as a
+percentage of the .25-core allocation: 100% allocation is 25% of one CPU
+core, and 400% allocation is one full core. Offline redraws show both units:
+
+```sh
+MPLBACKEND=Agg python -m experiments.redraw_figure9_cpu \
+  --out results/supplemental-corrected
+```
+
+This only reads accepted manifests and local server CSVs; it never starts
+backends or changes measurements. `figure9-{strict,inclusive}-cpu-windows`
+compares recorded 250 ms windows, aligned 1 s and 5 s counter differences,
+and whole-trial per-server means. Coarser windows interpolate cumulative
+counters at their boundaries and exclude windows without counter coverage.
+`figure9-{strict,inclusive}-cpu-averaged` shows every server/trial mean,
+cohort mean lines, and 10th-90th percentile bands, not confidence intervals.
+Each cohort has 15 whole-trial observations per Q. These diagnostic averages
+are not claimed to match the paper's unspecified CPU monitoring window.
+Original charts remain unchanged. `figure9-cpu-redraw.json` preserves the
+counts, means, percentiles and extrema for every window/cohort/Q.
+
+For inclusive Q=0, fast/slow CPU averages are 17.93%/19.37% of one core.
+At Q=.99 they are 26.66%/10.40%. Averaging narrows the initial fast/slow
+10th-90th percentile widths from 22.54/27.97 percentage points at 250 ms
+to 3.83/4.18 points over the whole trial. Near Q=1, substantial between-server
+imbalance remains even in whole-trial means; it is not just chart noise.
+The paper says CPU is allocation-normalized, but its Figure 9 raster has an
+unlabeled numerical axis around 0-25. We cannot establish an exact conversion
+between that display and ours from the supplied paper.
+
+The retained-latency correction avoids falsely attractive zeros but does not
+guarantee recovery from an old high estimate. For example, at Q=1/seed 802,
+fast server 1's last warmup request was scheduled at 4.65 s and took about
+1.17 s on the server; it received no requests during the 10-100 s measurement
+interval. A probe reads completion history rather than executing fresh work.
+Consequently, a retained bad estimate can keep a recovered server unattractive.
+Actual probe values for rejected candidates were not logged, so this is a
+supported feedback mechanism, not a reconstruction of every client's cache.
+
+Low RIF is consistent with the measured arrival/residence-time regime, not
+evidence of missing requests. At inclusive Q=0/seed 801, 358.34 requests/s
+across ten servers and 14.89 ms mean server residence predict mean RIF .534
+by Little's law; backend samples give .547, with 61% zero. A 75%-allocation
+target is only .1875 core/server, with bursts up to one core when antagonists
+are off. Scaling fleet and offered QPS together would not automatically
+increase per-server concurrency. Changing from N=10/m=6 to N=100/m=16 also
+changes the expected selected-probe reuse budget from 10 to about 1.316 at
+the current probing/removal/drift settings, so it is not a pure sample-size
+change. These limitations remain unresolved; no further experiment was run
+to redraw or explain the CPU chart.
+
 ### Completed calibrated run
 
 The calibrated run is saved in `results/figure7-reference-tuned`. All 54 trials
