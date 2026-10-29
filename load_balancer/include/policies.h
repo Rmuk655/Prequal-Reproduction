@@ -126,18 +126,19 @@ namespace lb {
     std::mt19937_64 rng_;
   };
 
-  // Power of two choices: two distinct random healthy servers, lower
-  // client-local RIF wins, random tie-break. One healthy server -> that one.
+  // Sample distinct healthy servers and minimize client-local RIF with random
+  // ties. Defaults to the historical power-of-two implementation and RNG stream.
   class LlPo2cPolicy : public Policy {
    public:
-    explicit LlPo2cPolicy(const PolicyDeps& deps);
+    explicit LlPo2cPolicy(const PolicyDeps& deps, size_t candidates = 2);
     int select() override;
     int select_observed(SelectionInfo* info) override;
-    std::string name() const override { return "ll_po2c"; }
+    std::string name() const override { return "ll_po" + std::to_string(candidates_) + "c"; }
 
    private:
     const std::vector<ServerInfo>* servers_;
     ServerState* state_;
+    size_t candidates_;
     std::mutex mu_;
     std::mt19937_64 rng_;
   };

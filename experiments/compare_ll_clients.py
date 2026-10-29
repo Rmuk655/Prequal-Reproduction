@@ -34,8 +34,8 @@ def selection_checks(rows, policy, servers):
                     forward, (previous - server) % servers)
             expected = min(eligible, key=distance) if previous >= 0 else ties[0]
             valid &= chosen == expected
-        elif policy != "least_loaded_random":
-            valid &= len(candidates) == 2
+        elif policy.startswith("ll_po") and policy.endswith("c"):
+            valid &= len(candidates) == min(int(policy[5:-1]), servers)
         violations += not valid
         if len(ties) > 1:
             tied += 1
@@ -148,6 +148,8 @@ def save_reports(output, state):
 
 
 def plot(output, state):
+    if state["settings"].get("candidate_counts") is not None:
+        return plot_candidates(output, state)
     import matplotlib.pyplot as plt
     loads = state["settings"]["loads"]
     fig, axes = plt.subplots(1, len(loads), figsize=(5 * len(loads), 4), squeeze=False)
@@ -174,31 +176,79 @@ def plot(output, state):
     plt.close(fig)
 
 
+def plot_candidates(output, state):
+    import matplotlib.pyplot as plt
+    counts = state["settings"]["candidate_counts"]
+    clients = state["settings"]["clients"]
+    for load in state["settings"]["loads"]:
+        columns = min(2, len(clients))
+        fig, axes = plt.subplots(math.ceil(len(clients) / columns), columns,
+                                 figsize=(6 * columns, 4 * math.ceil(len(clients) / columns)),
+                                 squeeze=False)
+        for ax, client_count in zip(axes.flat, clients):
+            groups = [[c for c in state["cells"] if c["key"]["clients"] == client_count
+                       and c["key"]["load"] == load and c["key"]["candidates"] == d]
+                      for d in counts]
+            for label, color in zip(analysis.QUANTILES, ("#4488cc", "#55aa44", "#ee8833", "#aa4488")):
+                means = []
+                for d, group in zip(counts, groups):
+                    values = [c["summary"][label + "_us"] / 1000 for c in group]
+                    means.append(statistics.mean(values) if values else math.nan)
+                    ax.scatter([d] * len(values), values, color=color, alpha=.3, s=12)
+                    if any(c["summary"][label + "_censored"] for c in group):
+                        ax.scatter([d], [means[-1]], marker="x", color=color, s=60)
+                ax.plot(counts, means, marker="o", color=color,
+                        label="p99.9" if label == "p999" else label)
+            covered = sum(len(group) for group in groups)
+            ax.set(title=f"{client_count} logical clients ({covered}/"
+                         f"{len(counts) * len(state['settings']['seeds'])} trials)",
+                   xlabel="Distinct sampled candidates (d)",
+                   ylabel="Deadline-penalized latency (ms)", xticks=counts)
+            ax.set_ylim(bottom=0)
+            ax.grid(alpha=.2)
+            ax.legend()
+        for ax in list(axes.flat)[len(clients):]:
+            ax.set_visible(False)
+        fig.suptitle(f"Local LL power-of-d choices: 10 servers, 10 client processes, {load:.0%} load\n"
+                     "Lines: mean per-seed quantiles; dots: individual seeds; "
+                     "x: at least one timeout-limited quantile")
+        fig.tight_layout()
+        analysis.save_plot(fig, output, f"ll-candidates-load{load:g}")
+        plt.close(fig)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", required=True, type=Path)
-    parser.add_argument("--clients", nargs="+", type=int, default=[10, 25, 50, 100])
+    parser.add_argument("--clients", nargs="+", type=int)
     parser.add_argument("--seeds", nargs="+", type=int, default=[701, 702, 703])
     parser.add_argument("--loads", nargs="+", type=float, default=[.7, .9])
     parser.add_argument("--measurement-seconds", type=float, default=90)
     parser.add_argument("--warmup-seconds", type=float, default=10)
     parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--tie-controls", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--tie-controls", action="store_true")
+    mode.add_argument("--candidate-counts", nargs="+", type=int, choices=range(1, 11))
     parser.add_argument("--calibration-from", type=Path)
     args = parser.parse_args(argv)
-    if args.tie_controls and args.calibration_from is None:
+    if args.clients is None:
+        args.clients = [10, 20, 50, 100] if args.candidate_counts else [10, 25, 50, 100]
+    if (args.tie_controls or args.candidate_counts) and args.calibration_from is None:
         args.calibration_from = runner.ROOT / "results/ll-client-count/comparison.json"
     if (any(c < 10 or c > 1000 for c in args.clients) or len(set(args.clients)) != len(args.clients)
             or any(s < 0 for s in args.seeds) or len(set(args.seeds)) != len(args.seeds)
             or any(not math.isfinite(x) or x <= 0 for x in args.loads)
             or len(set(args.loads)) != len(args.loads)
+            or (args.candidate_counts is not None
+                and len(set(args.candidate_counts)) != len(args.candidate_counts))
             or not math.isfinite(args.measurement_seconds) or args.measurement_seconds <= 0
             or not math.isfinite(args.warmup_seconds) or args.warmup_seconds < 0):
         parser.error("invalid client counts, seeds, loads or measurement windows")
     output = args.out.resolve()
     path = output / "comparison.json"
     settings = {k: str(v.resolve()) if isinstance(v, Path) else v
-                for k, v in vars(args).items() if k not in ("out", "resume")}
+                for k, v in vars(args).items() if k not in ("out", "resume")
+                and (k != "candidate_counts" or v is not None)}
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=runner.ROOT, text=True).strip()
     if args.resume:
         state = json.loads(path.read_text())
@@ -232,13 +282,16 @@ def main(argv=None):
             state["calibration"] = runner.calibrate(base, output, runner.placement(10))
             runner.write_manifest(path, state)
         state["status"] = "running"
-        policies = ("least_loaded_cyclic", "least_loaded_random", "ll_po2c") if args.tie_controls else (
-            "least_loaded", "ll_po2c")
+        policies = ([f"ll_po{d}c" for d in args.candidate_counts] if args.candidate_counts else
+                    ("least_loaded_cyclic", "least_loaded_random", "ll_po2c") if args.tie_controls else
+                    ("least_loaded", "ll_po2c"))
         jobs = [(clients, policy, load, seed) for clients in args.clients
                 for policy in policies for load in args.loads for seed in args.seeds]
         random.Random(709).shuffle(jobs)
         for clients, policy, load, seed in jobs:
             key = {"clients": clients, "policy": policy, "load": load, "seed": seed}
+            if args.candidate_counts:
+                key["candidates"] = int(policy[5:-1])
             if any(cell["key"] == key for cell in state["cells"]):
                 continue
             base.clients, base.policies, base.loads, base.repeat_seeds = clients, [policy], [load], [seed]

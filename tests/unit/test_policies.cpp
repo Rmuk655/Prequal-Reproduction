@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "clock.h"
+#include "candidate_selection.h"
 #include "policies.h"
 #include "policy.h"
 #include "router.h"
@@ -101,9 +102,12 @@ TEST(ll_selection_diagnostics_preserve_choices_and_observe_actual_candidates) {
 
 TEST(factory_builds_every_policy) {
   std::vector<std::string> names = lb::policy_names();
-  CHECK(names == (std::vector<std::string>{"random", "round_robin", "wrr", "least_loaded",
-                                           "ll_po2c", "prequal", "yarp_po2c", "linear", "c3",
-                                           "least_loaded_cyclic", "least_loaded_random"}));
+  std::vector<std::string> expected = {"random", "round_robin", "wrr", "least_loaded",
+                                     "ll_po2c", "prequal", "yarp_po2c", "linear", "c3",
+                                     "least_loaded_cyclic", "least_loaded_random"};
+  for (int d = 1; d <= 10; ++d)
+    if (d != 2) expected.push_back("ll_po" + std::to_string(d) + "c");
+  CHECK(names == expected);
   Fixture fx(3);
   for (const std::string& n : names) {
     auto p = lb::make_policy(n, fx.deps);
@@ -113,6 +117,63 @@ TEST(factory_builds_every_policy) {
     CHECK(s >= 0 && s < 3);
     lb::ProbeStats ps = p->probe_stats();
     CHECK_EQ(ps.sent, 0u);
+  }
+}
+
+TEST(power_of_d_observes_distinct_healthy_candidates_and_selects_their_minimum) {
+  Fixture fx(10);
+  for (int server = 0; server < 10; ++server)
+    for (int i = 0; i < server; ++i) fx.state.on_send(server);
+  fx.state.mark_unhealthy(3);
+  for (int d = 1; d <= 10; ++d) {
+    auto policy = lb::make_policy("ll_po" + std::to_string(d) + "c", fx.deps);
+    for (int i = 0; i < 100; ++i) {
+      lb::SelectionInfo info;
+      const int chosen = policy->select_observed(&info);
+      CHECK_EQ(info.candidates.size(), static_cast<size_t>(std::min(d, 9)));
+      CHECK_EQ(std::set<int>(info.candidates.begin(), info.candidates.end()).size(),
+               info.candidates.size());
+      CHECK(std::find(info.candidates.begin(), info.candidates.end(), 3) == info.candidates.end());
+      CHECK(std::find(info.candidates.begin(), info.candidates.end(), chosen) != info.candidates.end());
+      CHECK_EQ(fx.state.rif(chosen), *std::min_element(info.counts.begin(), info.counts.end()));
+      CHECK_EQ(info.minimum_ties, std::count(info.counts.begin(), info.counts.end(), info.local_rif));
+      if (d >= 9) CHECK_EQ(chosen, 0);
+    }
+  }
+  CHECK_THROWS(lb::LlPo2cPolicy(fx.deps, 0));
+}
+
+TEST(power_of_one_is_uniform_and_power_of_all_randomizes_only_global_minimum_ties) {
+  Fixture fx(4);
+  for (int i = 0; i < 3; ++i) fx.state.on_send(1);
+  for (int i = 0; i < 2; ++i) fx.state.on_send(3);
+  auto one = lb::make_policy("ll_po1c", fx.deps);
+  auto all = lb::make_policy("ll_po4c", fx.deps);
+  const auto random_counts = fx.counts(*one, 12000);
+  for (int n : random_counts) CHECK(n > 2700 && n < 3300);
+  const auto minimum_counts = fx.counts(*all, 12000);
+  CHECK_EQ(minimum_counts[1], 0);
+  CHECK_EQ(minimum_counts[3], 0);
+  CHECK(minimum_counts[0] > 5700 && minimum_counts[0] < 6300);
+  CHECK(minimum_counts[2] > 5700 && minimum_counts[2] < 6300);
+}
+
+TEST(power_of_two_preserves_historical_candidate_and_tie_rng_stream) {
+  Fixture fx(10);
+  auto policy = lb::make_policy("ll_po2c", fx.deps);
+  std::mt19937_64 reference(lb::derive_seed(fx.deps.seed, lb::seed_stream::kPolicy));
+  for (int i = 0; i < 500; ++i) {
+    fx.state.on_send(i % 10);
+    if (i % 3 == 0) fx.state.on_complete(i % 10, 0, true);
+    const auto pick = lb::sample_without_replacement(10, 2, reference);
+    const bool coin = (reference() & 1) != 0;
+    const int a = static_cast<int>(pick[0]), b = static_cast<int>(pick[1]);
+    const auto ra = fx.state.rif(a), rb = fx.state.rif(b);
+    const int expected = ra < rb ? a : rb < ra ? b : coin ? a : b;
+    lb::SelectionInfo info;
+    CHECK_EQ(policy->select_observed(&info), expected);
+    CHECK(info.candidates == (std::vector<int>{a, b}));
+    CHECK(info.counts == (std::vector<int64_t>{ra, rb}));
   }
 }
 

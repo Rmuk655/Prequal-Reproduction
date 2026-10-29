@@ -12,6 +12,74 @@ from experiments import supplemental
 
 
 class SweepTests(unittest.TestCase):
+    def test_candidate_sweep_reuses_frozen_workload_and_resumes_without_repeating_cells(self):
+        observed = []
+        frozen = {"nominal_qps": 606.3184712146715, "alpha_us": 41097}
+
+        def run(args, calibration):
+            observed.append((args.clients, args.client_processes, args.policies[0],
+                             args.loads[0], args.repeat_seeds[0], calibration,
+                             args.retain_latency, args.work_conserving))
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            reference = Path(directory) / "reference.json"
+            reference.write_text(json.dumps({"calibration": frozen}))
+            argv = ["--out", str(Path(directory) / "candidates"), "--calibration-from", str(reference),
+                    "--candidate-counts", *map(str, range(1, 11))]
+            with patch.object(ll_clients.runner, "calibrate") as calibrate, \
+                 patch.object(ll_clients.runner, "run", side_effect=run), \
+                 patch.object(ll_clients, "diagnostics", return_value=({"p99_us": 1000}, [], [], [])), \
+                 patch.object(ll_clients, "plot"):
+                ll_clients.main(argv)
+                self.assertEqual(len(observed), 240)
+                ll_clients.main([*argv, "--resume"])
+                self.assertEqual(len(observed), 240)
+                calibrate.assert_not_called()
+                with self.assertRaisesRegex(ValueError, "same source commit and experiment settings"):
+                    ll_clients.main([*argv, "--resume", "--clients", "10"])
+            state = json.loads((Path(directory) / "candidates" / "comparison.json").read_text())
+        self.assertEqual(state["status"], "complete")
+        self.assertEqual({row[:5] for row in observed},
+                         {(clients, 10, f"ll_po{d}c", load, seed)
+                          for clients in (10, 20, 50, 100) for d in range(1, 11)
+                          for load in (.7, .9) for seed in (701, 702, 703)})
+        self.assertTrue(all(row[5] == frozen and row[6:] == (False, False) for row in observed))
+        self.assertTrue(all(c["key"]["policy"] == f"ll_po{c['key']['candidates']}c"
+                            for c in state["cells"]))
+
+    def test_candidate_checks_require_requested_sample_size_and_actual_minimum(self):
+        row = {"candidate_counts": "0:2;1:0;2:1", "local_rif": 0,
+               "minimum_ties": 1, "server": 1}
+        self.assertEqual(ll_clients.selection_checks([row], "ll_po3c", 10)["selection_violations"], 0)
+        self.assertEqual(ll_clients.selection_checks([row], "ll_po4c", 10)["selection_violations"], 1)
+        row["server"] = 2
+        self.assertEqual(ll_clients.selection_checks([row], "ll_po3c", 10)["selection_violations"], 1)
+
+    def test_candidate_plot_places_all_quantiles_against_candidate_count(self):
+        state = {"settings": {"candidate_counts": [1, 2], "clients": [10, 20],
+                               "loads": [.7], "seeds": [701, 702]}, "cells": []}
+        for clients in (10, 20):
+            for d in (1, 2):
+                for seed, factor in ((701, 1), (702, 3)):
+                    summary = {}
+                    for index, label in enumerate(ll_clients.analysis.QUANTILES, 1):
+                        summary[label + "_us"] = 1000 * index * d * factor
+                        summary[label + "_censored"] = d == 2 and label == "p999" and seed == 702
+                    state["cells"].append({"key": {"clients": clients, "load": .7,
+                                                     "candidates": d, "seed": seed},
+                                           "summary": summary})
+        with patch.object(ll_clients.analysis, "save_plot") as save:
+            ll_clients.plot(Path("unused"), state)
+        self.assertEqual(save.call_args.args[2], "ll-candidates-load0.7")
+        axes = save.call_args.args[0].axes
+        self.assertEqual(len(axes), 2)
+        for ax in axes:
+            self.assertEqual(len(ax.lines), 4)
+            for index, line in enumerate(ax.lines, 1):
+                self.assertEqual(list(line.get_xdata()), [1, 2])
+                self.assertEqual(list(line.get_ydata()), [2 * index, 4 * index])
+
     def test_supplemental_resume_extends_only_budget_and_records_reviewed_source(self):
         settings = {"budget_hours": 6, "figures": ["9"], "seeds": [801]}
         state = {"settings": settings.copy(), "source_commit": "old"}

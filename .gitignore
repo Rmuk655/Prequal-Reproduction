@@ -39,3 +39,5 @@ results/supplemental-corrected/calibration-0/
 results/supplemental-corrected/calibration-5/
 results/ll-tie-controls/cells/
 !results/ll-tie-controls/server-distribution.csv
+results/ll-candidates/cells/
+!results/ll-candidates/server-distribution.csv

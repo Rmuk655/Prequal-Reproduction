@@ -600,6 +600,63 @@ attribute every cross-session improvement to the new tie rules. These results
 remain measurements of the historical backend model, not the corrected
 supplemental model or proof of the paper's policy ordering.
 
+### Local LL power-of-d sweep
+
+The opt-in policies `ll_po1c` through `ll_po10c` sample d distinct healthy
+servers uniformly, then select the minimum client-local outstanding count,
+breaking ties uniformly at random. The existing `ll_po2c` sampling and tie RNG
+stream is preserved. If fewer than d servers are healthy, use all healthy
+servers. These names do not change the default nine-policy Figure 7 matrix.
+
+At d=1 this is uniform random routing; at d=N it has the same selection
+distribution as full-scan random-tie LL, not cyclic LL. These endpoints need
+not produce identical seeded decision sequences to their separately named
+implementations. All d values use client-local counters, not server-wide queue
+measurements, and do not send probes.
+
+```sh
+MPLBACKEND=Agg python -u -m experiments.compare_ll_clients \
+  --out results/ll-candidates --candidate-counts 1 2 3 4 5 6 7 8 9 10 \
+  --calibration-from results/ll-client-count/comparison.json
+```
+
+Candidate-sweep mode defaults to 10, 20, 50 and 100 logical clients, ten fixed
+client processes, ten servers and ten workers per server. It retains loads
+.7/.9, seeds 701-703, ten-second warmup and 90-second measurement. This is
+240 independent trials, shuffled deterministically, requiring at least
+6 hours 40 minutes of phase time plus startup, draining and analysis.
+The original nominal capacity 606.3184712146715 QPS and alpha 41097 us are
+reused without recalibration. Offered QPS remains 424.42292985027 or
+545.68662409320 regardless of client count or d. Arrival/work distributions,
+placement, antagonist settings and historical backend flags match the earlier
+LL comparison. No CPU-target retuning is performed between candidate counts.
+
+Append `--resume` with the same source commit and arguments to continue.
+The checkpoint is saved after every cell; completed cells are not repeated.
+Changing candidate counts, client counts, calibration path, timing, seeds or
+loads rejects resume. Incomplete trial directories remain available for
+inspection instead of being silently overwritten. Do not overlap this batch
+with other CPU experiments or change/build the measured source while it runs.
+
+After completion, `ll-candidates-load0.7` and `ll-candidates-load0.9` PNG/SVG
+charts each contain one panel per client count: x is candidate count, and
+the four lines show p50, p90, p99 and p99.9 latency. Lines average per-seed
+quantiles; dots show individual seeds. A cross marks a point where at least
+one trial's quantile is timeout-limited. Failed requests retain the existing
+five-second penalty; they are not dropped to improve a curve.
+`summary.csv` includes candidate count, successful throughput, failures,
+dispatch delay, client CPU and local/admission RIF. Existing per-server shares,
+logical-client and coincidence tables are also retained. Diagnostics verify
+the distinct sampled set, its size and selection of its actual minimum.
+
+This tests whether additional local choices improve latency in this workload,
+not the mathematical power-of-two theorem. That theorem's assumptions need
+not hold with partial client-local state, variable work and antagonist load.
+Candidate count is the number of RIF counters compared; the implementation
+still scans health state and constructs a sampling index vector, so this is
+not an isolated benchmark of O(1) versus O(N) total selection CPU cost.
+No monotonic improvement, d=2 optimum or statistical significance is assumed.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the

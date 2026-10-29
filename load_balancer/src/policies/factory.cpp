@@ -7,8 +7,12 @@
 namespace lb {
 
   std::vector<std::string> policy_names() {
-    return {"random", "round_robin", "wrr", "least_loaded", "ll_po2c", "prequal",
-            "yarp_po2c", "linear", "c3", "least_loaded_cyclic", "least_loaded_random"};
+    std::vector<std::string> names = {
+        "random", "round_robin", "wrr", "least_loaded", "ll_po2c", "prequal",
+        "yarp_po2c", "linear", "c3", "least_loaded_cyclic", "least_loaded_random"};
+    for (int count = 1; count <= 10; ++count)
+      if (count != 2) names.push_back("ll_po" + std::to_string(count) + "c");
+    return names;
   }
 
   std::unique_ptr<Policy> make_policy(const std::string& name, const PolicyDeps& deps_in) {
@@ -31,6 +35,10 @@ namespace lb {
     if (name == "least_loaded_cyclic" || name == "least_loaded_random")
       return std::make_unique<LeastLoadedPolicy>(deps, name);
     if (name == "ll_po2c") return std::make_unique<LlPo2cPolicy>(deps);
+    for (size_t count = 1; count <= 10; ++count) {
+      if (count != 2 && name == "ll_po" + std::to_string(count) + "c")
+        return std::make_unique<LlPo2cPolicy>(deps, count);
+    }
     if (name == "prequal" || name == "linear" || name == "c3" || name == "yarp_po2c") {
       if (!deps.transport) throw std::invalid_argument("make_policy: " + name + " needs deps.transport");
       if (name == "yarp_po2c") return std::make_unique<YarpPo2cPolicy>(deps);
