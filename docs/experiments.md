@@ -828,6 +828,85 @@ cached RIF, improves as polling slows, demonstrating an overhead confound.
 The results support fewer choices being more robust to stale reports in this
 profile, not an exponential latency law or a universal optimal candidate count.
 
+#### Joint choice/staleness surfaces and mean-response comparisons
+
+`results/choice-surfaces` adds offline visualizations from the existing 108
+stale-information trials and 240 client-local LL candidate trials. No workloads
+are rerun and original measurements/charts are not overwritten:
+
+```sh
+MPLBACKEND=Agg python -m experiments.plot_choice_surfaces \
+  --out results/choice-surfaces
+```
+
+`stale-choice-surfaces-c10.png`/`.svg` shows four aligned heatmaps: mean response
+latency, p99 response latency, mean cross-replica RIF variance, and deadline-miss
+rate. Columns are requested polling intervals, rows are distinct sampled routing
+candidates d=1/2/3/5/10, and annotations are means across three seeds.
+These are discrete measurements, not an interpolated surface. Colors are
+log-like above one, with a linear region including zero; deadline rates use
+linear colors. Each panel also gives the matched LL-Po2C baseline mean.
+This is easier to compare than an occluded 3D surface and does not invent
+measurements between settings.
+
+Here d is the number of cached reports compared per routing decision, not the
+number of network probes sent for that request: every YARP variant polls all
+ten servers in background rounds. RIF variance is population variance across
+replicas at each approximate aligned fleet snapshot, averaged over time, in
+requests squared. It is not variance of request latency or temporal variance
+of one server. RIF includes both queued and executing requests.
+
+`stale-mean-response-c10.png`/`.svg` provides an empirical counterpart to an
+average-time-versus-update-interval chart. The left panel uses the
+deadline-capped, failure-penalized mean; the right uses the successful-only mean.
+Both are end-to-end times from scheduled arrival to client completion, including
+dispatch delay/RPC overhead, not solely backend residence time. Neither is the
+uncensored expected completion time of jobs that timed out. LL-Po2C is a
+horizontal once-per-seed reference, with its seed range shaded.
+At 1000 ms, capped means are 18.15/166.59/324.50/682.82/1443.83 ms for
+YARP d=1/2/3/5/10, versus the 11.22 ms matched LL baseline. The d=10
+successful-only mean is 1287.60 ms. At 100 ms random already beats d=2 on
+mean latency (18.50 versus 22.50 ms), despite nearly tied p99 values.
+
+`ll-mean-response-load0.7/0.9.png` and
+`ll-choice-surfaces-load0.7/0.9.png` (also SVG) show mean-versus-d curves by
+logical-client count and candidate-count/client-count heatmaps for the earlier
+LL profile. LL's information is client-private outstanding work, so it has no
+polling-delay axis. That sweep uses quarter-core, ten-worker backends with
+antagonist dynamics, versus the stale experiment's single full-core worker.
+Do not overlay their absolute latencies as a matched LL/YARP comparison.
+Within the older profile, moving from d=1 to d=2 lowers mean latency in every
+tested client-count/load combination; further choices usually yield much
+smaller changes.
+
+`surface-summary.csv` preserves all 348 derived per-trial rows, including raw
+request/failure counts and both means; `provenance.json` identifies the original
+checkpoint hashes and measured source commits. Raw request CSVs are streamed
+using the original arrival cohort and warmup boundaries. Every failure counts
+as five seconds in the capped mean; successful-only means exclude failures
+explicitly. RIF variance for LL is derived from its original server timelines.
+
+The linked article is Michael Mitzenmacher's *How Useful Is Old Information?*
+(IEEE TPDS, January 2000), not the separate power-of-two-choices survey:
+<https://perso.ens-lyon.fr/loris.marchal/scheduling/Mitzenmacher.pdf>.
+These measurements examine its qualitative stale-state/randomness questions
+at ten servers, including deadline outcomes and one non-exponential service
+distribution. They do not establish its claims over general system parameters,
+prove finite-server bounds, or test heavy-tailed service/virtual-circuit routing.
+Its Figure 8 independently draws report delays uniformly on [0, 2T]; Figure 9
+uses exponential per-server update intervals. Our client-private sequential
+periodic polling implements neither update model exactly.
+
+Neither additional Figure 4 strategy is implemented here. **Time-based**
+routing uses a common stale load histogram, arrival rate, and elapsed phase time
+to expand the eligible posted-load threshold; it is not Prequal's HCL rule.
+**Record-insert** immediately increments a shared global board on every arrival,
+but reflects departures only at periodic refresh. Our `least_loaded_random`
+resembles its minimum/tie-selection rule, but tracks only one client's work and
+decrements on completion; it is not record-insert. YARP never increments its
+cached server RIF on dispatch. Time-based, record-insert, and a matched
+round-robin curve therefore cannot be added to this chart from existing cells.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the

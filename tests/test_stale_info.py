@@ -1,5 +1,6 @@
 import csv
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,6 +8,7 @@ from unittest.mock import patch
 
 from experiments import stale_info_sweep as sweep
 from experiments import plot_stale_info as plots
+from experiments import plot_choice_surfaces as surfaces
 
 
 class StaleInfoTests(unittest.TestCase):
@@ -153,6 +155,56 @@ class StaleInfoTests(unittest.TestCase):
         self.assertEqual(list(ax.lines[-1].get_ydata()), [2, 2])
         self.assertIn("not measured state age", ax.get_xlabel())
         self.assertIn("0*", ax.get_xticklabels()[0].get_text())
+
+    def test_surface_means_preserve_failures_and_original_arrival_cohort(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            manifest, _ = self.fixture(path)
+            manifest["trials"][0]["warmup_s"] = .1
+            with (path / "client-0.csv").open("w") as stream:
+                writer = csv.DictWriter(stream, fieldnames=["scheduled_us", "latency_us", "status"])
+                writer.writeheader()
+                writer.writerows([
+                    {"scheduled_us": 0, "latency_us": 9_000_000, "status": 0},
+                    {"scheduled_us": 200000, "latency_us": 1000, "status": 0},
+                    {"scheduled_us": 300000, "latency_us": 6_000_000, "status": 2},
+                    {"scheduled_us": 400000, "latency_us": 0, "status": 1},
+                    {"scheduled_us": 1_000_000, "latency_us": 1000, "status": 0},
+                ])
+            result = surfaces.request_means(manifest)
+            self.assertEqual(result["requests"], 3)
+            self.assertEqual(result["failures"], 2)
+            self.assertEqual(result["successful_mean_us"], 1000)
+            self.assertEqual(result["capped_mean_us"], 10_001_000 / 3)
+
+    def test_surface_grid_orders_seed_means_and_rejects_missing_or_duplicate_trials(self):
+        rows = [{"poll": p, "d": d, "seed": seed, "latency": p * d + seed}
+                for p in (10, 100) for d in (1, 2) for seed in (1, 2)]
+        matrix = surfaces.grouped_values(rows, "poll", [100, 10], "d", [2, 1],
+                                         "latency", [1, 2])
+        self.assertEqual(matrix, [[201.5, 21.5], [101.5, 11.5]])
+        for invalid in (rows[:-1], [*rows, rows[0]]):
+            with self.assertRaisesRegex(ValueError, "missing/duplicate"):
+                surfaces.grouped_values(invalid, "poll", [10, 100], "d", [1, 2],
+                                        "latency", [1, 2])
+        rows[0]["latency"] = None
+        self.assertTrue(math.isnan(surfaces.grouped_values(
+            rows, "poll", [10], "d", [1], "latency", [1, 2])[0][0]))
+
+    def test_surface_heatmaps_keep_zero_variance_and_deadlines_visible(self):
+        rows = [{"poll": p, "d": d, "seed": seed, "capped_mean_us": p * d * 1000,
+                 "p99_us": p * d * 2000, "rif_variance_mean": 0,
+                 "deadline_miss_rate": .1 if p == 100 else 0}
+                for p in (10, 100) for d in (1, 2) for seed in (1, 2)]
+        with patch.object(surfaces.analysis, "save_plot") as save:
+            surfaces.heatmaps(Path("unused"), rows, [10, 100], "poll", [1, 2], "d",
+                              [1, 2], "surfaces", "Title", "Poll", "Candidates")
+        fig = save.call_args.args[0]
+        panels = [ax for ax in fig.axes if ax.images]
+        self.assertEqual(len(panels), 4)
+        self.assertEqual(panels[0].images[0].get_array().tolist(), [[10, 100], [20, 200]])
+        self.assertEqual(panels[2].images[0].get_array().tolist(), [[0, 0], [0, 0]])
+        self.assertEqual(panels[3].images[0].get_array().tolist(), [[0, 10], [0, 10]])
 
 
 if __name__ == "__main__":
