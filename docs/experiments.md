@@ -787,6 +787,47 @@ or amplify attraction to an outdated low-RIF report. C3/Linear/Prequal could
 support separate pool-size/freshness studies, but their biased retained pools
 are not interchangeable with these uniformly sampled YARP candidates.
 
+The completed `results/stale_info_sweep` batch contains all 108 trials measured
+at source `00ccebc0b9d95c0f2d10a520cb8dcbac63fee8f8`, with exactly three
+LL-Po2C baseline trials and zero selection violations or unavailable-cache
+fallbacks. Calibration froze nominal capacity at 2990.549609066454 QPS and
+offered load at 2541.967167706486 QPS. Across 24,731,712 measured requests,
+28,861 timed out; no other request failures occurred. All timeouts belong to
+YARP d=10 at 1000 ms, not to LL or the other YARP conditions.
+
+Mean per-seed deadline-capped, failure-penalized p99 latency (ms):
+
+| Requested poll ms | YARP d=1 | d=2 | d=3 | d=5 | d=10 |
+|---|---:|---:|---:|---:|---:|
+| 0 (1 ms near-instant) | 120.0 | 51.9 | 66.0 | 36.9 | 52.1 |
+| 10 | 109.9 | 31.4 | 41.3 | 39.0 | 103.2 |
+| 50 | 83.3 | 45.7 | 58.0 | 90.7 | 117.2 |
+| 100 | 78.0 | 77.0 | 122.5 | 158.7 | 260.6 |
+| 250 | 75.3 | 166.8 | 296.1 | 583.0 | 1171.0 |
+| 500 | 76.2 | 305.8 | 592.0 | 1213.9 | 3135.5 |
+| 1000 | 75.6 | 560.5 | 1136.6 | 2459.3 | 5000.0 |
+
+LL-Po2C's once-per-seed p99 values are 32.9, 44.9 and 31.9 ms
+(mean 36.6 ms), with zero timeouts. Its horizontal line is a reference drawn
+from those three measurements, not independently measured delay invariance.
+Among tested YARP choices, the lowest mean p99 shifts from d=5 at near-instant
+polling, to d=2 at 10/50/100 ms, to d=1 at 250/500/1000 ms. At 100 ms,
+d=2 and d=1 are nearly tied; three seeds do not establish significant rankings.
+At 1000 ms, d=10 has a mean deadline-miss rate of 4.202% and successful-only
+p99 of 4641.0 ms; the plotted 5000 ms p99 deliberately retains failures.
+
+The queue measurements support sensitivity to stale state: mean per-seed p99
+sampled fleet-max RIF at 1000 ms is 33.0/196.3/399.0/914.3/2231.3 for
+d=1/2/3/5/10. Achieved per-trial worker CPU remains 84.15--86.24% of a core.
+This is not solely an idle-capacity or low-offered-load effect.
+Near-instant selected receipt-age p99 averages 9.4--12.0 ms, not zero;
+at 1000 ms it is approximately 990 ms. These are lower age bounds.
+Fast polling also costs CPU: mean aggregate client CPU is 0.90--0.92 cores
+at near-instant versus 0.25--0.27 at 1000 ms. Even d=1, whose ranking ignores
+cached RIF, improves as polling slows, demonstrating an overhead confound.
+The results support fewer choices being more robust to stale reports in this
+profile, not an exponential latency law or a universal optimal candidate count.
+
 ### Supplemental experiment controls
 
 `--slow-servers 5 --slow-multiplier 2` gives the last five backends twice the

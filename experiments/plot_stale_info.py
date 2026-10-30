@@ -198,10 +198,10 @@ def plot(output, state):
             ax.legend(fontsize=8, loc="best")
         for ax in list(axes.flat)[len(clients):]:
             ax.set_visible(False)
-        fig.suptitle(f"Stale server-RIF cache sensitivity ({state['status']}): "
-                     "10 servers, 85% nominal work load\n"
-                     "*Near-instant polling, not an oracle. Lines: seed means; dots: seeds; "
-                     "LL shading: seed range. x: failure-limited quantile.")
+        fig.suptitle(f"Stale server-RIF cache sensitivity ({state['status']})\n"
+                     "10 servers; 85% nominal work load; *near-instant, not an oracle\n"
+                     "Lines: seed means; dots: seeds; LL shading: seed range\n"
+                     "Crosses: failure-limited quantiles", fontsize=10)
         fig.tight_layout()
         analysis.save_plot(fig, output, name)
         plt.close(fig)
