@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 import socket
 import struct
+import sys
 import tempfile
 import threading
 import unittest
@@ -24,6 +25,22 @@ class RunnerTests(unittest.TestCase):
                                 return_value=[[2 * i, 2 * i + 1] for i in range(11)])
         topology.start()
         self.addCleanup(topology.stop)
+
+    def test_detached_cli_restores_interrupt_and_termination_cleanup_handlers(self):
+        script = """
+import runpy, signal, sys
+path = sys.argv[1]
+signal.signal(signal.SIGINT, signal.SIG_IGN)
+sys.argv = [path, '--help']
+try:
+    runpy.run_path(path, run_name='__main__')
+except SystemExit as error:
+    assert error.code == 0
+assert signal.getsignal(signal.SIGINT) is signal.default_int_handler
+assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
+"""
+        subprocess.run([sys.executable, "-c", script, str(runner.ROOT / "experiments/run_experiment.py")],
+                       check=True, stdout=subprocess.DEVNULL, timeout=10)
 
     def test_shared_core_defaults_pack_ninety_servers_and_reserve_two_client_cores(self):
         args = runner.options(["--out", "unused", "--servers-per-core", "10",
@@ -148,15 +165,14 @@ class RunnerTests(unittest.TestCase):
         for cores, servers in ((10, 9), (65, 64)):
             with patch.object(runner, "physical_cores",
                               return_value=[[2 * i, 2 * i + 1] for i in range(cores)]):
-                for config, fraction in (("load_ramp", .4), ("selection_rules", .4),
-                                         ("selection_rules_calibrated", .6)):
+                for config in ("load_ramp", "selection_rules", "selection_rules_calibrated"):
                     args = runner.options([
                         "--config", str(runner.ROOT / f"experiments/configs/{config}.yaml"),
                         "--out", "unused",
                     ])
                     self.assertEqual((args.servers, args.clients, args.workers),
                                      (servers, servers, servers))
-                    self.assertEqual(args.pool_size, math.floor(servers * fraction))
+                    self.assertEqual(args.pool_size, 4 if servers == 9 else 10)
                     self.assertGreater((1 - args.pool_size / servers)
                                        * args.r_probe - args.r_remove, 0)
                     topology = runner.placement(args.servers)
@@ -166,7 +182,7 @@ class RunnerTests(unittest.TestCase):
     def test_server_override_recalculates_dependents_but_preserves_explicit_settings(self):
         config = str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml")
         args = runner.options(["--config", config, "--out", "unused", "--servers", "9"])
-        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 5))
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 4))
         args = runner.options(["--config", config, "--out", "unused", "--servers", "9",
                                "--clients", "18", "--workers", "2", "--pool-size", "4"])
         self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 18, 2, 4))
@@ -174,7 +190,24 @@ class RunnerTests(unittest.TestCase):
             path = Path(directory) / "profile.yaml"
             path.write_text("figure: '7'\nservers: 9\n")
             args = runner.options(["--config", str(path), "--out", "unused"])
-        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 3))
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 4))
+
+    def test_paper_pool_is_sixteen_for_a_hundred_servers_in_every_regular_profile(self):
+        for config in ("load_ramp", "selection_rules", "selection_rules_calibrated"):
+            args = runner.options([
+                "--config", str(runner.ROOT / f"experiments/configs/{config}.yaml"),
+                "--out", "unused", "--servers", "100", "--auto-fit", "--server-cores", "8",
+            ])
+            self.assertEqual(args.pool_size, 16)
+            self.assertEqual((args.r_probe, args.r_remove), (3, 1))
+        args = runner.options(["--out", "unused", "--servers", "200"])
+        self.assertEqual(args.pool_size, 32)
+        args = runner.options(["--out", "unused", "--servers", "10"])
+        self.assertEqual(args.pool_size, 4)
+        args = runner.options(["--out", "unused", "--servers", "100", "--pool-fraction", ".4"])
+        self.assertEqual(args.pool_size, 40)
+        args = runner.options(["--out", "unused", "--servers", "100", "--pool-size", "16"])
+        self.assertEqual(args.pool_size, 16)
 
     def test_automatic_pool_obeys_custom_rates_and_small_fleet_constraints(self):
         args = runner.options(["--out", "unused", "--servers", "9",

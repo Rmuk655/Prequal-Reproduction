@@ -18,9 +18,8 @@ phase_seconds: 35
 warmup_seconds: 5
 calibration_seconds: 20
 calibration_load: 0.05
-# Target 60% of the fleet, capped to keep the reuse denominator positive.
+# Paper ratio 0.16; automatic target floor four preserves a useful small-fleet pool.
 pool_size: auto
-pool_fraction: 0.6
 q_rif: 0.50
 linear_lambda: 0.10
 repeats: 3

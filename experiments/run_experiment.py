@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import random
 import resource
+import signal
 import socket
 import statistics
 import struct
@@ -142,7 +143,8 @@ def resolve_layout(args):
     if not math.isfinite(args.pool_fraction) or not 0 < args.pool_fraction < 1:
         raise ValueError("pool-fraction must be in (0,1)")
     if args.pool_size is None:
-        size = min(args.servers - 1, max(2, math.floor(args.servers * args.pool_fraction)))
+        target = max(4, math.floor(args.servers * args.pool_fraction))
+        size = min(args.servers - 1, max(2, target))
         while size >= 2 and (1 - size / args.servers) * args.r_probe - args.r_remove <= 0:
             size -= 1
         if size < 2:
@@ -684,9 +686,9 @@ def options(argv=None):
     parser.add_argument("--calibration-seconds", type=float, default=20)
     parser.add_argument("--calibration-load", type=float, default=.1)
     parser.add_argument("--pool-size", type=automatic_count,
-                        help="pool entries or auto (default: largest valid size up to pool-fraction)")
-    parser.add_argument("--pool-fraction", type=float, default=.4,
-                        help="target automatic pool fraction of fleet (default: .4)")
+                        help="pool entries or auto (default: max(4,floor(.16*servers)), validity-capped)")
+    parser.add_argument("--pool-fraction", type=float, default=.16,
+                        help="automatic pool fraction, with a small-fleet target floor of four (default: .16)")
     parser.add_argument("--r-probe", type=float,
                         help="probes per query (default: min(3,servers))")
     parser.add_argument("--r-remove", type=float,
@@ -721,6 +723,8 @@ def options(argv=None):
 
 
 if __name__ == "__main__":
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         run(options())
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:

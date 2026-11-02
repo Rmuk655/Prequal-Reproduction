@@ -13,5 +13,4 @@ phase_seconds: 30
 warmup_seconds: 10
 calibration_seconds: 20
 pool_size: auto
-pool_fraction: 0.4
 seed: 42

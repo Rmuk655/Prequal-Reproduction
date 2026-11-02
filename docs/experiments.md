@@ -43,9 +43,13 @@ does not isolate a core from other users or activity on its SMT sibling.
 Change only `servers` in the YAML, or pass `--servers N`, to resize regular runs.
 With `clients: auto` and `workers: auto`, both counts equal N; workers share the
 backend's single core and do not reserve additional cores. The automatic pool
-targets `floor(pool_fraction * N)`, with a minimum of two, capped below N and
-reduced when necessary to keep `(1-m/N)*r_probe-r_remove > 0`. The ordinary
-profiles use fraction .4; the calibrated profile uses .6. Default probes/query
+targets `max(4, floor(.16*N))`: the paper's **16 retained entries per client
+at N=100**, with a four-entry target floor for small fleets such as N=10.
+It is capped below N and reduced when necessary to keep
+`(1-m/N)*r_probe-r_remove > 0`, with an absolute minimum of two when four
+cannot fit. All three profiles therefore use exactly 16 at N=100; this is not
+16 probes per request. `--pool-fraction F` explicitly overrides the default
+.16 ratio while retaining the four-entry target floor. Default probes/query
 are `min(3,N)`, and removals/query are `min(1,(N-2)*r_probe/(2*N))`: this retains
 3/1 at ten and nine servers, while allowing a valid pool at three servers.
 Explicit numeric clients, workers, pool sizes and rates remain overrides;
@@ -57,11 +61,20 @@ MPLBACKEND=Agg python -m experiments.run_experiment \
   --config experiments/configs/load_ramp.yaml --out results/figure6-new
 MPLBACKEND=Agg python -m experiments.run_experiment \
   --config experiments/configs/selection_rules.yaml --out results/figure7-new
-# Choose nine servers; clients/workers become nine and the calibrated pool five:
+# Choose nine servers; clients/workers become nine and the pool four:
 MPLBACKEND=Agg python -m experiments.run_experiment \
   --config experiments/configs/selection_rules_calibrated.yaml \
   --servers 9 --out results/figure7-nine
 ```
+
+The earlier portable defaults of .4/.6 of the fleet preserved small-fleet
+experimental ratios, not the paper's 16-entry pool. Those defaults have been
+replaced by the paper's .16 ratio plus the small-fleet floor of four.
+In particular, results under
+`results/shared-core-full-100-20261102-0248` used 40 entries; that batch was
+stopped and preserved, and must not be labelled a 16-entry-pool reproduction.
+The corrected rerun explicitly supplies `--pool-size 16` for every calibration
+and Figure 6/7 experiment, and uses a new output directory.
 
 Work distribution, per-backend allocation/burst, antagonist timing, policy
 parameters and phase durations are not scaled with fleet size. Calibration

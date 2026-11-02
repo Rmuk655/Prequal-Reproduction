@@ -39,7 +39,7 @@ class SweepTests(unittest.TestCase):
                 self.assertTrue(all(sweep.valid_pool(p)
                                     for group in antagonist.profiles(driver.base) for p in group))
                 if servers == 9:
-                    self.assertEqual(driver.base["pool_size"], 5)
+                    self.assertEqual(driver.base["pool_size"], 4)
                 if servers == 64:
                     self.assertTrue(any(p["pool_size"] > 8 for p in observed))
 
@@ -57,7 +57,7 @@ class SweepTests(unittest.TestCase):
                  patch.object(sweep.runner, "placement", return_value={"servers": 9}) as placement:
                 record = driver.cell(driver.base, "prequal", .9, 301, "screen")
             self.assertEqual(record["status"], "failed")
-            self.assertEqual(seen, [(9, 9, 9, 5)])
+            self.assertEqual(seen, [(9, 9, 9, 4)])
             self.assertEqual(calibrate.call_args.args[0].servers, 9)
             placement.assert_called_once_with(9, 1, 1)
 
@@ -102,6 +102,7 @@ class SweepTests(unittest.TestCase):
             with patch.object(sweep.runner, "check_cpu_quota"):
                 driver = sweep.Sweep(output, 1, servers=100, auto_fit=True, server_cores=5)
                 settings = driver.state["config_settings"]
+                self.assertEqual(driver.base["pool_size"], 16)
                 self.assertEqual((settings["clients"], settings["client_logical_cpus"],
                                   settings["client_processes"], settings["client_cores"]),
                                  (100, 8, 8, 4))
