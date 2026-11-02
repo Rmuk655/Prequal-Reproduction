@@ -38,11 +38,17 @@ def physical_cores():
 
 def placement(servers):
     cores = physical_cores()
-    if len(cores) < servers + 1:
-        raise ValueError(f"{servers} servers need {servers + 1} available physical cores including clients")
-    client_cpus = cores[-1][:2]
-    return {"server_cpus": [c[0] for c in cores[:servers]], "client_cpus": client_cpus,
-            "physical_cores": cores, "clients_share_one_physical_core": True}
+    if not cores:
+        raise ValueError("no CPUs are available in the runner affinity mask")
+    # GitHub-hosted runners can expose a single physical core. Preserve the
+    # process count by sharing CPUs rather than aborting. This is a functional
+    # scale fallback, NOT an isolated-core performance reproduction.
+    server_cpus = [cores[i % len(cores)][0] for i in range(servers)]
+    client_cpus = cores[-1][:2] or cores[-1][:1]
+    return {"server_cpus": server_cpus, "client_cpus": client_cpus,
+            "physical_cores": cores, "clients_share_one_physical_core": True,
+            "shared_core_fallback": len(cores) < servers + 1,
+            "available_physical_cores": len(cores)}
 
 
 def receive_exact(conn, size):
