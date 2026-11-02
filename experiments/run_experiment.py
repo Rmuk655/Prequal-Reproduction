@@ -36,13 +36,13 @@ def physical_cores():
     return list(groups.values())
 
 
-def placement(servers):
+def placement(servers, allow_shared_cores=False):
     cores = physical_cores()
+    if len(cores) < servers + 1 and not allow_shared_cores:
+        raise ValueError(f"{servers} servers need {servers + 1} available physical cores including clients")
     if not cores:
         raise ValueError("no CPUs are available in the runner affinity mask")
-    # GitHub-hosted runners can expose a single physical core. Preserve the
-    # process count by sharing CPUs rather than aborting. This is a functional
-    # scale fallback, NOT an isolated-core performance reproduction.
+    # Shared-core placement is an explicit CI fallback, never the default.
     server_cpus = [cores[i % len(cores)][0] for i in range(servers)]
     client_cpus = cores[-1][:2] or cores[-1][:1]
     return {"server_cpus": server_cpus, "client_cpus": client_cpus,
@@ -328,7 +328,7 @@ def run(args, calibration=None):
         (1 - args.pool_size / args.servers) * args.r_probe - args.r_remove <= 0
     ):
         raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
-    topology = placement(args.servers)
+    topology = placement(args.servers, allow_shared_cores=args.allow_shared_cores)
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
@@ -421,6 +421,8 @@ def options(argv=None):
     parser.add_argument("--figure", choices=("smoke", "6", "7"), default="smoke")
     parser.add_argument("--servers", type=int, default=10)
     parser.add_argument("--clients", type=int, default=10)
+    parser.add_argument("--allow-shared-cores", action="store_true",
+                        help="allow backend/client CPU sharing on constrained CI runners; not a performance reproduction")
     parser.add_argument("--workers", type=int, default=10)
     parser.add_argument("--allocation", type=float, default=.25)
     parser.add_argument("--burst", type=float, default=1)
