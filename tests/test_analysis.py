@@ -73,9 +73,9 @@ class AnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             empty = Path(directory) / "client-0.csv"
             active = Path(directory) / "client-1.csv"
-            header = "scheduled_us,policy,status,latency_us\\n"
+            header = "scheduled_us,policy,status,latency_us\n"
             empty.write_text(header)
-            active.write_text(header + "100000,wrr,0,250\\n")
+            active.write_text(header + "100000,wrr,0,250\n")
             records = analysis.read_requests(directory)
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0]["latency_us"], "250")
@@ -84,7 +84,7 @@ class AnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             for i in range(3):
                 (Path(directory) / f"client-{i}.csv").write_text(
-                    "scheduled_us,policy,status,latency_us\\n"
+                    "scheduled_us,policy,status,latency_us\n"
                 )
             with self.assertRaisesRegex(ValueError, "no requests across client CSVs"):
                 analysis.read_requests(directory)
