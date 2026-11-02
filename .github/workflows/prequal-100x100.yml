@@ -86,7 +86,7 @@ jobs:
           .venv/bin/python experiments/run_experiment.py \
             --figure 6 --servers "$SERVERS" --clients 100 --workers 4 \
             --allocation 0.019225 --burst 0.0769 \
-            --pool-size "$POOL_SIZE" --r-probe 3 --r-remove 1 \
+            --pool-size "$POOL_SIZE" --r-probe 3 --r-remove "$R_REMOVE" \
             --seed 201 --out "results/gha-${GITHUB_RUN_ID}-figure6"
 
       - name: Figure 7 selection trials (100 clients; largest safe backend fleet)
@@ -98,7 +98,7 @@ jobs:
             --antagonist-multiplier 8 --history-ms 300 \
             --phase-seconds 35 --warmup-seconds 5 \
             --calibration-seconds 20 --calibration-load 0.05 \
-            --pool-size "$POOL_SIZE" --q-rif 0.50 --linear-lambda 0.10 \
+            --pool-size "$POOL_SIZE" --r-probe 3 --r-remove "$R_REMOVE" --q-rif 0.50 --linear-lambda 0.10 \
             --repeats 3 --repeat-seeds 201 202 203 --seed 101 \
             --loads 0.7 0.9 \
             --policies random round_robin wrr least_loaded ll_po2c yarp_po2c linear c3 prequal \
