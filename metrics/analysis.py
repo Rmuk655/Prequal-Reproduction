@@ -64,10 +64,16 @@ def read_requests(directory):
     records = []
     for path in paths:
         with path.open() as stream:
-            rows = list(csv.DictReader(stream))
-        if not rows:
-            raise ValueError(f"empty client CSV: {path}")
+            reader = csv.DictReader(stream)
+            if reader.fieldnames is None:
+                raise ValueError(f"client CSV has no header: {path}")
+            rows = list(reader)
+        # Each client process is an independent Poisson arrival stream. At
+        # low per-process rates, a stream can legitimately receive zero
+        # arrivals; its header-only CSV must not invalidate the aggregate run.
         records.extend(rows)
+    if not records:
+        raise ValueError(f"no requests across client CSVs in {directory}")
     return records
 
 
