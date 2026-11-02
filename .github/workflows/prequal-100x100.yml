@@ -84,7 +84,7 @@ jobs:
       - name: Figure 6 load ramps (100 clients; largest safe backend fleet)
         run: |
           .venv/bin/python experiments/run_experiment.py \
-            --figure 6 --servers "$SERVERS" --clients 100 --workers 4 \
+            --figure 6 --servers "$SERVERS" --clients 100 --workers 4 --allow-shared-cores \
             --allocation 0.019225 --burst 0.0769 \
             --pool-size "$POOL_SIZE" --r-probe 3 --r-remove "$R_REMOVE" \
             --seed 201 --out "results/gha-${GITHUB_RUN_ID}-figure6"
@@ -92,7 +92,7 @@ jobs:
       - name: Figure 7 selection trials (100 clients; largest safe backend fleet)
         run: |
           .venv/bin/python experiments/run_experiment.py \
-            --figure 7 --servers "$SERVERS" --clients 100 --workers 4 \
+            --figure 7 --servers "$SERVERS" --clients 100 --workers 4 --allow-shared-cores \
             --allocation 0.019225 --burst 0.0769 \
             --antagonist-on-ms 2000 --antagonist-off-ms 8000 \
             --antagonist-multiplier 8 --history-ms 300 \
