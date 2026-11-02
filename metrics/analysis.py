@@ -90,13 +90,38 @@ def summarize_trial(trial, deadline_us):
     return result
 
 
-def cpu_samples(trial, allocation):
+def cpu_samples(trial, allocation, window_s=None):
     """Actual work-thread CPU / nominal allocation; no synthetic antagonist CPU."""
+    if not math.isfinite(allocation) or allocation <= 0:
+        raise ValueError("CPU allocation must be finite and positive")
+    if window_s is not None and (not math.isfinite(window_s) or window_s <= 0):
+        raise ValueError("CPU window must be finite and positive")
     samples = []
     for path in sorted(Path(trial["path"]).glob("server-*.csv")):
         server = int(path.stem.split("-")[1])
         with path.open() as stream:
             rows = list(csv.DictReader(stream))
+        if window_s is not None:
+            import numpy as np
+
+            times = [(trial["server_starts_us"][server] + int(r["elapsed_us"])
+                      - trial["start_us"]) / 1e6 for r in rows]
+            counters = [int(r["cpu_us"]) for r in rows]
+            if len(times) < 2 or any(b <= a for a, b in zip(times, times[1:])) or any(
+                b < a for a, b in zip(counters, counters[1:])
+            ):
+                raise ValueError(f"insufficient/nonmonotonic CPU counters in {path}")
+            start = max(0, math.ceil(times[0] / window_s) * window_s)
+            end = min(times[-1], trial["phases"][-1]["end_s"])
+            edges = np.arange(start, end + 1e-8, window_s)
+            # Interpolate cumulative counters, not utilization; never extrapolate
+            # uncovered windows or average unequal-duration samples equally.
+            cpu = np.interp(edges, times, counters)
+            samples.extend(
+                (float(t), float(delta / (window_s * 1e6) / allocation * 100))
+                for t, delta in zip(edges[:-1] + window_s / 2, np.diff(cpu))
+            )
+            continue
         previous = None
         for row in rows:
             elapsed = int(row["elapsed_us"])
@@ -148,7 +173,10 @@ def plot_figure6(manifest, output):
     axes[1].plot(times, [p["errors_per_s"] for p in points], color="#ff4444", linewidth=.8)
     axes[1].set(ylabel="Errors / second")
     axes[1].set_ylim(bottom=0)
-    samples = cpu_samples(trial, manifest["settings"]["allocation"])
+    settings = manifest["settings"]
+    shared = settings.get("servers_per_core", 1) > 1
+    window_s = 5 if shared else 1
+    samples = cpu_samples(trial, settings["allocation"], window_s=window_s)
     if not samples:
         raise ValueError("no backend CPU samples")
     duration = trial["phases"][-1]["end_s"]
@@ -159,15 +187,21 @@ def plot_figure6(manifest, output):
     )
     heatmap = axes[2].hist2d(
         [t for t, _ in samples], [u for _, u in samples],
-        bins=(max(1, math.ceil(duration)), upper_cpu // 5),
-        range=((0, duration), (0, upper_cpu)),
+        bins=([i * window_s for i in range(math.ceil(duration / window_s) + 1)],
+              range(0, upper_cpu + 5, 5)),
         cmap=colors, cmin=1, vmin=0, rasterized=True,
     )
     axes[2].set(ylabel="CPU (% of allocation)")
+    axes[2].axhline(100, color="black", linestyle="--", linewidth=.7, alpha=.6)
     axes[2].yaxis.set_major_locator(MultipleLocator(50))
     bounds = axes[2].get_position()
     colorbar = fig.add_axes([bounds.x1 + .015, bounds.y0, .018, bounds.height])
-    fig.colorbar(heatmap[3], cax=colorbar, label="Samples / bin (1 s x 5% CPU)")
+    fig.colorbar(heatmap[3], cax=colorbar,
+                 label=f"Backend windows / bin ({window_s:g} s x 5% allocation)")
+    with (output / "figure6-cpu-windows.csv").open("w") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["window_center_s", "cpu_percent_of_allocation"])
+        writer.writerows(samples)
     for ax, caption in zip(axes, ("(a) Tail Latency", "(b) Errors",
                                   "(c) Distribution of CPU Utilization")):
         ax.set_xlim(0, duration)
@@ -198,7 +232,11 @@ def plot_figure6(manifest, output):
                      transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
         axes[0].text((above + duration) / 2, 1.32, "Above Allocation", ha="center",
                      transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
-    fig.suptitle("Scaled real-process measurements (gray: WRR; white: Prequal)", fontsize=10)
+    title = "Scaled real-process measurements (gray: WRR; white: Prequal)"
+    if shared:
+        title += (f'\nPer backend: allocation {100 * settings["allocation"]:g}% of one core; '
+                  f'whole-process cap {100 * manifest["backend_cpu_quota"]:g}%')
+    fig.suptitle(title, fontsize=10)
     fig.text(.51, .02, "Elapsed time (mm:ss)", ha="center", fontsize=9)
     save_plot(fig, output, "figure6")
     plt.close(fig)
@@ -257,11 +295,15 @@ def plot_figure7(summary, output, label=""):
     plt.close(fig)
 
 
-def analyze(manifest_path, plots=True):
+def analyze(manifest_path, plots=True, output=None):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
-    output = manifest_path.parent
+    if output is None:
+        output = manifest_path.parent
+    else:
+        output = Path(output).resolve()
+        output.mkdir(parents=True, exist_ok=False)
     summary = []
     for trial in manifest["trials"]:
         summary.extend(summarize_trial(trial, manifest["deadline_us"]))
@@ -281,4 +323,6 @@ def analyze(manifest_path, plots=True):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest")
-    analyze(parser.parse_args().manifest)
+    parser.add_argument("--out", type=Path, help="new directory for analysis; preserve original plots")
+    args = parser.parse_args()
+    analyze(args.manifest, output=args.out)

@@ -102,6 +102,50 @@ class AnalysisTests(unittest.TestCase):
             }, .25)
             self.assertEqual(samples, [(.25, 80)])
 
+    def test_cpu_windows_preserve_work_and_use_each_shared_backends_allocation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "server-0.csv").write_text(
+                "elapsed_us,cpu_us\n0,0\n4990000,0\n5000000,125000\n10000000,250000\n"
+            )
+            trial = {"path": directory, "start_us": 0, "server_starts_us": [0],
+                     "phases": [{"end_s": 10}]}
+            raw = analysis.cpu_samples(trial, .025)
+            self.assertGreater(max(u for _, u in raw), 10000)
+            self.assertEqual(analysis.cpu_samples(trial, .025, window_s=5),
+                             [(2.5, 100), (7.5, 100)])
+
+    def test_cpu_windows_exclude_uncovered_edges_and_interpolate_counters(self):
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / "server-0.csv").write_text(
+                "elapsed_us,cpu_us\n250000,20000\n500000,70000\n1500000,120000\n2500000,170000\n"
+            )
+            trial = {"path": directory, "start_us": 0, "server_starts_us": [0],
+                     "phases": [{"end_s": 2}]}
+            self.assertEqual(analysis.cpu_samples(trial, .25, window_s=1), [(1.5, 20)])
+
+    def test_shared_cpu_plot_labels_normalization_and_keeps_real_range(self):
+        import matplotlib.pyplot as plt
+        trial = {"path": "unused", "phases": [
+            {"start_s": 0, "end_s": 5, "policy": "wrr", "load": .25},
+            {"start_s": 5, "end_s": 10, "policy": "prequal", "load": .25},
+        ]}
+        manifest = {"trials": [trial], "deadline_us": 5000000,
+                    "settings": {"allocation": .019225, "servers_per_core": 13},
+                    "backend_cpu_quota": .0769}
+        records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"}]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(analysis, "read_requests", return_value=records), \
+                 patch.object(analysis, "cpu_samples", return_value=[(2.5, 100), (7.5, 360)]) as cpu, \
+                 patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.plot_figure6(manifest, Path(directory))
+                figure = plt.gcf()
+                self.assertTrue((Path(directory) / "figure6-cpu-windows.csv").is_file())
+        cpu.assert_called_once_with(trial, .019225, window_s=5)
+        self.assertEqual(figure.axes[2].get_ylim(), (0, 400))
+        self.assertIn("1.9225% of one core", figure._suptitle.get_text())
+        self.assertIn("5 s", figure.axes[3].get_ylabel())
+        plt.close(figure)
+
 
 if __name__ == "__main__":
     unittest.main()

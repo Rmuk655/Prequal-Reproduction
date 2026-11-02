@@ -23,6 +23,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RAMP_LOADS = [.75, .83, .93, 1.03, 1.14, 1.27, 1.41, 1.57, 1.74]
+SHARED_RAMP_LOADS = [.25, .35, .5, .65, .8, 1, 1.2, 1.4, 1.6]
 POLICIES = [
     "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
     "yarp_po2c", "linear", "c3", "prequal",
@@ -30,8 +31,12 @@ POLICIES = [
 ANTAGONIST_PATTERNS = ("exponential", "periodic", "taper", "ramp", "poisson")
 
 
+def constrained_capacity(args):
+    return args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
+
+
 def expected_capacity(args):
-    constrained = args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
+    constrained = constrained_capacity(args)
     fraction = args.antagonist_on_ms / (args.antagonist_on_ms + args.antagonist_off_ms)
     if args.antagonist_pattern in ("taper", "ramp"):
         fraction *= .5
@@ -150,6 +155,9 @@ def resolve_layout(args):
         if size < 2:
             raise ValueError("no valid automatic pool for these probe/removal rates")
         args.pool_size = size
+    if args.loads is None:
+        args.loads = (list(SHARED_RAMP_LOADS if args.servers_per_core > 1 else RAMP_LOADS)
+                      if args.figure == "6" else [.7, .9] if args.figure == "7" else [.5])
     return args
 
 
@@ -527,6 +535,8 @@ def run(args, calibration=None):
         raise ValueError("yarp-poll-ms must be in [0,86400000]")
     if not args.loads or any(not math.isfinite(x) or x <= 0 for x in args.loads):
         raise ValueError("loads must be finite and positive")
+    if args.figure == "6" and args.loads != sorted(args.loads):
+        raise ValueError("Figure 6 ramp loads must be increasing")
     if len(set(args.loads)) != len(args.loads) or not args.policies or (
         len(set(args.policies)) != len(args.policies) or
         set(args.policies) - set(POLICIES + ["least_loaded_cyclic", "least_loaded_random"] +
@@ -571,6 +581,8 @@ def run(args, calibration=None):
                        if args.servers_per_core > 1 else
                        "scaled single-host experiment, not the paper's 100 independent machines"),
         "stationary_capacity_in_allocations": expected_capacity(args) / args.allocation,
+        "antagonist_on_capacity": constrained_capacity(args),
+        "antagonist_off_capacity": args.burst,
         "backend_cpu_quota": backend_cpu_quota(args) if args.servers_per_core > 1 else None,
         "cpu_quota_scope": ("whole backend process, including probes; per 100ms period"
                             if args.servers_per_core > 1 else None),
@@ -587,8 +599,7 @@ def run(args, calibration=None):
               f'({calibration["rif1_samples"]} RIF-1 observations)', flush=True)
         if args.figure in ("6", "smoke"):
             phases = []
-            loads = RAMP_LOADS if args.figure == "6" else [.5]
-            for load in loads:
+            for load in args.loads:
                 for policy in ("wrr", "prequal"):
                     start = len(phases) * args.phase_seconds
                     phases.append({
@@ -621,7 +632,7 @@ def run(args, calibration=None):
             summary = analysis.analyze(manifest_path, plots=not args.no_plot)
             if args.figure == "6":
                 comparisons = []
-                for load in RAMP_LOADS:
+                for load in args.loads:
                     rows = {r["policy"]: r for r in summary if r["load"] == load}
                     comparisons.append({
                         "load": load, "wrr_errors_per_s": rows["wrr"]["errors_per_s"],
@@ -702,7 +713,9 @@ def options(argv=None):
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--repeat-seeds", type=int, nargs="+")
     parser.add_argument("--label", default="", help="additional Figure 7 chart label")
-    parser.add_argument("--loads", type=float, nargs="+", default=[.7, .9])
+    parser.add_argument("--loads", type=float, nargs="+",
+                        help="offered load / nominal allocation; Figure 6 shared-core default "
+                             "25,35,50,65,80,100,120,140,160%%; dedicated: paper ramp; Figure 7: 70,90%%")
     parser.add_argument("--policies", choices=POLICIES + ["least_loaded_cyclic", "least_loaded_random"] +
                         [f"ll_po{d}c" for d in range(1, 11) if d != 2] +
                         [f"yarp_po{d}c" for d in (1, 3, 5, 10)],

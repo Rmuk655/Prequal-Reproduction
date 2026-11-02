@@ -1,4 +1,5 @@
 import importlib.util
+import csv
 import json
 import math
 from pathlib import Path
@@ -100,6 +101,55 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         quota = runner.backend_cpu_quota(args)
         self.assertLessEqual(quota, 1 / 13)
         self.assertIn("--property=CPUQuota=7.69%", runner.quota_command("test", quota))
+
+    def test_figure6_shared_ramp_starts_lower_without_changing_dedicated_or_figure7(self):
+        dedicated = runner.options(["--out", "unused", "--figure", "6"])
+        shared = runner.options(["--out", "unused", "--figure", "6", "--servers", "100",
+                                 "--auto-fit", "--server-cores", "8"])
+        self.assertEqual(dedicated.loads, runner.RAMP_LOADS)
+        self.assertEqual(shared.loads, runner.SHARED_RAMP_LOADS)
+        self.assertEqual(shared.loads[0], .25)
+        self.assertEqual(runner.options(["--out", "unused", "--figure", "7"]).loads, [.7, .9])
+
+    def test_antagonist_divides_the_scaled_backend_share_not_a_whole_core(self):
+        for extra, quota in ((["--servers-per-core", "10"], .1),
+                             (["--servers", "100", "--auto-fit", "--server-cores", "8"], .0769)):
+            args = runner.options(["--out", "unused", "--antagonist-multiplier", "8", *extra])
+            self.assertAlmostEqual(runner.constrained_capacity(args), quota / 8)
+            dedicated = runner.options(["--out", "unused", "--antagonist-multiplier", "8"])
+            self.assertAlmostEqual(runner.expected_capacity(args),
+                                   quota * runner.expected_capacity(dedicated))
+            args.antagonist_multiplier = 0
+            self.assertEqual(runner.constrained_capacity(args), args.allocation)
+
+    def test_explicit_figure6_loads_drive_phases_qps_and_comparisons(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory) / "data"
+            data.mkdir()
+            args = runner.options(["--out", str(Path(directory) / "run"), "--figure", "6",
+                                   "--loads", ".2", ".4", "--no-plot"])
+            def trial(args, output, topology, phases, alpha, repeat, name):
+                with (data / "client-0.csv").open("w") as stream:
+                    writer = csv.DictWriter(
+                        stream, fieldnames=["scheduled_us", "policy", "latency_us", "status"]
+                    )
+                    writer.writeheader()
+                    for phase in phases:
+                        writer.writerow({"scheduled_us": int((phase["start_s"] + 15) * 1e6),
+                                         "policy": phase["policy"], "latency_us": 100, "status": 0})
+                return {"path": str(data), "warmup_s": 5, "repeat": repeat, "phases": phases}
+            with patch.object(runner, "placement", return_value={}), \
+                 patch.object(runner, "trial", side_effect=trial):
+                manifest = runner.run(args, {"nominal_qps": 100, "alpha_us": 17, "rif1_samples": 20})
+            phases = manifest["trials"][0]["phases"]
+            self.assertEqual([(p["policy"], p["load"], p["qps"]) for p in phases],
+                             [("wrr", .2, 20), ("prequal", .2, 20),
+                              ("wrr", .4, 40), ("prequal", .4, 40)])
+            comparisons = json.loads((Path(args.out) / "comparison.json").read_text())
+            self.assertEqual([r["load"] for r in comparisons], [.2, .4])
+        args = runner.options(["--out", "unused", "--figure", "6", "--loads", ".4", ".2"])
+        with self.assertRaisesRegex(ValueError, "must be increasing"):
+            runner.run(args)
 
     def test_shared_core_requires_positive_packing_and_explicit_capacities_must_fit(self):
         for flag in ("--servers-per-core", "--client-cores"):

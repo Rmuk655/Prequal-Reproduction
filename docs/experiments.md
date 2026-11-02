@@ -155,6 +155,35 @@ Each backend retains a `server-N.cgroup.json` with the cgroup path, actual
 `cpu.max`, affinity, process CPU usage and throttling counters. Backend CSV
 CPU plots still measure **work-thread CPU only**, not the whole-cgroup CPU.
 
+Figure 6 normalizes each backend by **its own scaled allocation**, not by a
+whole physical core: with 13 backends/core, 100% on the plot means 1.9225% of
+one core; its whole-process cap is 7.69% of a core. Do not divide the plotted
+percentage by 13 again. Shared-core CPU heatmaps use aligned **five-second**
+windows of cumulative CPU counters (one observation/backend/window), rather
+than ratios over short, jittery logging intervals. Dedicated-core heatmaps
+use one-second windows. Counter values are interpolated at covered window
+boundaries; no uncovered windows are extrapolated and no utilization values
+are clipped. The heatmap keeps the observed burst range, which can exceed the
+paper's 250% axis. `figure6-cpu-windows.csv` preserves the plotted observations.
+
+Shared-core Figure 6 runs now default to **25, 35, 50, 65, 80, 100, 120, 140,
+160%** of calibrated nominal allocation. This deliberately starts below the
+paper's 75% to expose the low-load regime despite shared scheduling and
+whole-process control-plane overhead. Dedicated-core runs retain the paper's
+75--174% ramp. `--loads .25 .5 .75 1 1.25` overrides either ramp; the same
+loads and QPS apply to both policies and labels retain their actual fractions
+of nominal allocation. Calibration measures work CPU, not a policy-specific
+loss-free saturation rate; lower starting loads do not guarantee the paper's
+deadline behavior.
+
+Redraw a saved run without changing its raw data, original plots or load labels:
+
+```sh
+MPLBACKEND=Agg python metrics/analysis.py \
+  results/shared-core-full-100-pool16-20261102-r1/figure6-seed201/manifest.json \
+  --out results/figure6-seed201-cpu-redraw
+```
+
 The three Figure 6/7 YAML profiles use `allocation: auto` and `burst: auto`:
 these resolve to one quarter of the rounded quota and the rounded quota
 respectively (`.25/K` and `1/K` when exactly representable). Numeric overrides are
@@ -164,6 +193,17 @@ hosting N independent logical clients. This avoids launching N workers and N
 client processes per backend merely because the fleet is large. Explicit
 worker/client-process counts remain supported. Clients may use up to two SMT
 threads from each reserved client core.
+
+Antagonist severity uses the **scaled backend burst**, never an unscaled whole
+core: `--antagonist-multiplier 8` leaves `burst/8` during ON episodes. A 10%
+backend share therefore becomes 1.25% of a core; a 7.69% share becomes
+0.96125%. This is remaining availability, not extra CPU burned by an antagonist.
+The regular Figure 6/7 profiles instead use multiplier **0**, which protects
+the allocation floor: their 7.69% burst falls to 1.9225% (one quarter of the
+share), not one eighth. Their saved server CSVs confirm those two rates.
+No severity setting is silently changed when packing servers. New manifests
+record `antagonist_on_capacity` and `antagonist_off_capacity` in physical-core
+units alongside the allocation and hard whole-process quota.
 
 ```sh
 # On this 11-core WSL topology: nine backend cores and two client cores.

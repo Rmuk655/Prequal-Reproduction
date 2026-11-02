@@ -214,6 +214,24 @@ TEST(archived_antagonist_can_reduce_capacity_below_allocation) {
   CHECK(constrained);
 }
 
+TEST(shared_core_antagonist_scales_the_backend_share_not_a_whole_core) {
+  const auto start = antagonist::Capacity::Clock::time_point(std::chrono::seconds(1));
+  for (const double quota : {.1, .0769}) {
+    for (const double multiplier : {0., 8.}) {
+      for (const std::string shape : {"exponential", "periodic", "taper", "ramp", "poisson"}) {
+        antagonist::Capacity reference(.25, 1, 1, true, 1000, 7,
+                                       200, 800, multiplier, shape, start);
+        antagonist::Capacity shared(.25 * quota, quota, 1, true, 1000, 7,
+                                    200, 800, multiplier, shape, start);
+        for (int i = 0; i < 1000; ++i) {
+          const auto now = start + std::chrono::milliseconds(i * 10);
+          CHECK(std::abs(shared.available(now) - quota * reference.available(now)) < 1e-12);
+        }
+      }
+    }
+  }
+}
+
 TEST(antagonist_shapes_are_seeded_and_independent_of_sampling_frequency) {
   const auto start = antagonist::Capacity::Clock::time_point(std::chrono::seconds(1));
   for (const std::string shape : {"exponential", "periodic", "taper", "ramp", "poisson"}) {
