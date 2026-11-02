@@ -1,7 +1,8 @@
 figure: "7"
-servers: 10
-clients: 10
-workers: 10
+# Reserve one available physical core for clients; derive the rest from servers.
+servers: auto
+clients: auto
+workers: auto
 allocation: 0.25
 burst: 1.0
 cost_mean: 2562.5
@@ -11,6 +12,7 @@ antagonist_off_ms: 8000
 phase_seconds: 30
 warmup_seconds: 5
 calibration_seconds: 20
-pool_size: 4
+pool_size: auto
+pool_fraction: 0.4
 repeats: 1
 seed: 42

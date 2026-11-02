@@ -307,7 +307,7 @@ def main(argv=None):
         if time.monotonic() + seconds > deadline:
             raise TimeoutError("supplemental batch runtime budget exhausted; partial results retained")
     base = runner.options(["--config", str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"),
-                           "--out", str(output), "--routing-diagnostics"])
+                           "--servers", "10", "--out", str(output), "--routing-diagnostics"])
     base.clients = base.servers = base.workers = 10
     base.retain_latency = base.work_conserving = True
     base.antagonist_pattern, base.antagonist_multiplier = "exponential", 8

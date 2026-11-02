@@ -24,8 +24,7 @@ def profiles(base):
                 on, off = cycle * 2 // 5, cycle * 3 // 5
             elif shape == "poisson":
                 off = round(on / -math.log(.8))
-            group.append({**base, "clients": 10, "workers": 10, "pool_size": 6,
-                          "r_probe": 3, "r_remove": 1, "q_rif": .5, "linear_lambda": .5,
+            group.append({**base, "q_rif": .5, "linear_lambda": .5,
                           "antagonist_multiplier": 8, "antagonist_pattern": shape,
                           "antagonist_on_ms": on, "antagonist_off_ms": off,
                           "yarp_poll_ms": 0})
@@ -102,10 +101,12 @@ def main(argv=None):
     parser.add_argument("--out", required=True)
     parser.add_argument("--budget-hours", type=float, default=6)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--servers", type=int,
+                        help="backend count (default: available physical cores minus one)")
     args = parser.parse_args(argv)
     if not math.isfinite(args.budget_hours) or not 0 < args.budget_hours <= 6:
         parser.error("budget-hours must be in (0,6]")
-    driver = Sweep(args.out, args.budget_hours, args.resume)
+    driver = Sweep(args.out, args.budget_hours, args.resume, args.servers)
     families = profiles(driver.base)
     try:
         try:

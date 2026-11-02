@@ -18,6 +18,62 @@ spec.loader.exec_module(runner)
 
 
 class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        topology = patch.object(runner, "physical_cores",
+                                return_value=[[2 * i, 2 * i + 1] for i in range(11)])
+        topology.start()
+        self.addCleanup(topology.stop)
+
+    def test_regular_figures_derive_layout_from_available_physical_cores(self):
+        for cores, servers in ((10, 9), (65, 64)):
+            with patch.object(runner, "physical_cores",
+                              return_value=[[2 * i, 2 * i + 1] for i in range(cores)]):
+                for config, fraction in (("load_ramp", .4), ("selection_rules", .4),
+                                         ("selection_rules_calibrated", .6)):
+                    args = runner.options([
+                        "--config", str(runner.ROOT / f"experiments/configs/{config}.yaml"),
+                        "--out", "unused",
+                    ])
+                    self.assertEqual((args.servers, args.clients, args.workers),
+                                     (servers, servers, servers))
+                    self.assertEqual(args.pool_size, math.floor(servers * fraction))
+                    self.assertGreater((1 - args.pool_size / servers)
+                                       * args.r_probe - args.r_remove, 0)
+                    topology = runner.placement(args.servers)
+                    self.assertEqual(len(topology["server_cpus"]), servers)
+                    self.assertFalse(set(topology["server_cpus"]) & set(topology["client_cpus"]))
+
+    def test_server_override_recalculates_dependents_but_preserves_explicit_settings(self):
+        config = str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml")
+        args = runner.options(["--config", config, "--out", "unused", "--servers", "9"])
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 5))
+        args = runner.options(["--config", config, "--out", "unused", "--servers", "9",
+                               "--clients", "18", "--workers", "2", "--pool-size", "4"])
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 18, 2, 4))
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "profile.yaml"
+            path.write_text("figure: '7'\nservers: 9\n")
+            args = runner.options(["--config", str(path), "--out", "unused"])
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 3))
+
+    def test_automatic_pool_obeys_custom_rates_and_small_fleet_constraints(self):
+        args = runner.options(["--out", "unused", "--servers", "9",
+                               "--pool-fraction", ".8", "--r-probe", "2", "--r-remove", "1"])
+        self.assertEqual(args.pool_size, 4)
+        args = runner.options(["--out", "unused", "--servers", "3"])
+        self.assertEqual((args.pool_size, args.r_probe, args.r_remove), (2, 3, .5))
+        with self.assertRaisesRegex(ValueError, "no valid automatic pool"):
+            runner.options(["--out", "unused", "--servers", "3", "--r-remove", "1"])
+        with self.assertRaisesRegex(ValueError, "three servers"):
+            with patch.object(runner, "physical_cores", return_value=[[0], [1], [2]]):
+                runner.options(["--out", "unused"])
+
+    def test_invalid_explicit_pool_is_not_silently_rescaled(self):
+        args = runner.options(["--out", "unused", "--servers", "9", "--pool-size", "6"])
+        self.assertEqual(args.pool_size, 6)
+        with self.assertRaisesRegex(ValueError, "positive reuse denominator"):
+            runner.run(args)
+
     def test_slow_servers_multiply_work_only_for_configured_backends(self):
         args = runner.options(["--out", "unused", "--slow-servers", "5",
                                "--retain-latency", "--work-conserving"])

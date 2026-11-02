@@ -12,6 +12,89 @@ from experiments import supplemental
 
 
 class SweepTests(unittest.TestCase):
+    def setUp(self):
+        topology = patch.object(sweep.runner, "physical_cores",
+                                return_value=[[2 * i, 2 * i + 1] for i in range(11)])
+        topology.start()
+        self.addCleanup(topology.stop)
+
+    def test_sweep_scales_contexts_and_both_pool_searches_with_fleet(self):
+        for servers in (3, 9, 64):
+            observed = []
+            with tempfile.TemporaryDirectory() as directory:
+                with patch.object(sweep.runner, "physical_cores",
+                                  return_value=[[i] for i in range(servers + 1)]):
+                    driver = sweep.Sweep(Path(directory) / "sweep", 1, servers=servers)
+                with patch.object(driver, "profile",
+                                  side_effect=lambda profile, *args: observed.append(profile)), \
+                     patch.object(driver, "best", side_effect=lambda profiles, count=1: profiles[:count]), \
+                     patch.object(driver, "mean_tail", return_value=1000), \
+                     patch.object(driver, "candidates", return_value=[]):
+                    driver.screen()
+                self.assertEqual({p["clients"] for p in observed[:9]},
+                                 {servers, 2 * servers, 4 * servers})
+                self.assertEqual({p["workers"] for p in observed[:9]}, {1, 2, servers})
+                self.assertTrue(all(p["servers"] == servers and sweep.valid_pool(p)
+                                    for p in observed))
+                self.assertTrue(all(sweep.valid_pool(p)
+                                    for group in antagonist.profiles(driver.base) for p in group))
+                if servers == 9:
+                    self.assertEqual(driver.base["pool_size"], 5)
+                if servers == 64:
+                    self.assertTrue(any(p["pool_size"] > 8 for p in observed))
+
+    def test_cell_passes_resolved_fleet_to_calibration_and_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = sweep.Sweep(Path(directory) / "sweep", 1, servers=9)
+            seen = []
+
+            def run(args, calibration):
+                seen.append((args.servers, args.clients, args.workers, args.pool_size))
+                raise RuntimeError("stop after inspecting execution settings")
+
+            with patch.object(sweep.runner, "calibrate", return_value={}) as calibrate, \
+                 patch.object(sweep.runner, "run", side_effect=run), \
+                 patch.object(sweep.runner, "placement", return_value={"servers": 9}) as placement:
+                record = driver.cell(driver.base, "prequal", .9, 301, "screen")
+            self.assertEqual(record["status"], "failed")
+            self.assertEqual(seen, [(9, 9, 9, 5)])
+            self.assertEqual(calibrate.call_args.args[0].servers, 9)
+            placement.assert_called_once_with(9)
+
+    def test_layout_is_validated_before_creating_sweep_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sweep"
+            with self.assertRaisesRegex(ValueError, "available physical cores"):
+                sweep.Sweep(output, 1, servers=11)
+            self.assertFalse(output.exists())
+            config = Path(directory) / "invalid.yaml"
+            config.write_text("figure: '7'\nservers: 9\npool_size: 6\n")
+            with self.assertRaisesRegex(ValueError, "initial pool/rate"):
+                sweep.Sweep(output, 1, config=config)
+            self.assertFalse(output.exists())
+            config.write_text("figure: '6'\nservers: 9\n")
+            with self.assertRaisesRegex(ValueError, "Figure 7 config"):
+                sweep.Sweep(output, 1, config=config)
+            self.assertFalse(output.exists())
+
+    def test_resume_freezes_server_count_and_rejects_changed_layout_or_workload(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sweep"
+            config = Path(directory) / "profile.yaml"
+            config.write_text("figure: '7'\nservers: auto\npool_size: auto\npool_fraction: .6\n")
+            sweep.Sweep(output, 1, servers=9, config=config)
+            resumed = sweep.Sweep(output, 1, resume=True, config=config)
+            self.assertEqual(resumed.base["servers"], 9)
+            with self.assertRaisesRegex(ValueError, "original experiment settings"):
+                sweep.Sweep(output, 1, resume=True, servers=10, config=config)
+            with patch.object(sweep.runner, "physical_cores",
+                              return_value=[[100 + i] for i in range(11)]):
+                with self.assertRaisesRegex(ValueError, "CPU pinning"):
+                    sweep.Sweep(output, 1, resume=True, config=config)
+            config.write_text(config.read_text() + "cost_mean: 1000\n")
+            with self.assertRaisesRegex(ValueError, "original experiment settings"):
+                sweep.Sweep(output, 1, resume=True, config=config)
+
     def test_candidate_sweep_reuses_frozen_workload_and_resumes_without_repeating_cells(self):
         observed = []
         frozen = {"nominal_qps": 606.3184712146715, "alpha_us": 41097}
@@ -151,6 +234,7 @@ class SweepTests(unittest.TestCase):
         qps_values = []
 
         def trial(args, directory, calibration, qps, seed, measurement, warmup, figure):
+            self.assertEqual((args.servers, args.pool_size), (10, 6))
             directory.mkdir(parents=True)
             qps_values.append(qps)
             return {"qps": qps}
@@ -166,6 +250,8 @@ class SweepTests(unittest.TestCase):
             with self.subTest(pilot_met=pilot_met), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "batch"
                 with patch.object(supplemental, "profiles", return_value=[profile]), \
+                     patch.object(supplemental.runner, "physical_cores",
+                                  return_value=[[i] for i in range(65)]), \
                      patch.object(supplemental.runner, "calibrate", return_value={"nominal_qps": 100}), \
                      patch.object(supplemental.runner, "placement", return_value={}), \
                      patch.object(supplemental, "trial", side_effect=trial), \
@@ -246,6 +332,7 @@ class SweepTests(unittest.TestCase):
         observed = []
 
         def run(args, calibration):
+            self.assertEqual((args.servers, args.workers, args.pool_size), (10, 10, 6))
             observed.append((args.clients, args.client_processes, args.policies[0],
                              args.loads[0], args.repeat_seeds[0], calibration))
             return {}
@@ -253,6 +340,8 @@ class SweepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             calibration = {"nominal_qps": 123}
             with patch.object(ll_clients.runner, "calibrate", return_value=calibration) as calibrate, \
+                 patch.object(ll_clients.runner, "physical_cores",
+                              return_value=[[i] for i in range(65)]), \
                  patch.object(ll_clients.runner, "placement", return_value={}), \
                  patch.object(ll_clients.runner, "run", side_effect=run), \
                  patch.object(ll_clients, "diagnostics", return_value=({"p99_us": 1000}, [], [], [])), \
@@ -267,7 +356,8 @@ class SweepTests(unittest.TestCase):
         self.assertTrue(all(row[-1] is calibration for row in observed))
 
     def test_shape_profiles_match_mean_capacity_and_cover_both_time_scales(self):
-        groups = antagonist.profiles({})
+        base = vars(sweep.runner.options(["--out", "unused"]))
+        groups = antagonist.profiles(base)
         self.assertEqual(len(groups), 2)
         for group in groups:
             self.assertEqual({p["antagonist_pattern"] for p in group},
@@ -329,11 +419,15 @@ class SweepTests(unittest.TestCase):
         self.assertNotEqual(sweep.identity({"rate": 2}), sweep.identity({"rate": 3}))
 
     def test_all_pool_choices_have_a_finite_reuse_budget(self):
-        for size, probes, removal in sweep.POOLS:
+        original = [(2, 1, .25), (2, 2, 1), (4, 2, 1), (6, 2, .25), (4, 3, 1),
+                    (6, 3, 1), (8, 3, .25), (6, 6, 1), (8, 6, 1)]
+        self.assertEqual(sweep.pool_options(10), original)
+        for size, probes, removal in sweep.pool_options(10):
             self.assertTrue(sweep.valid_pool(
-                {"pool_size": size, "r_probe": probes, "r_remove": removal}
+                {"servers": 10, "pool_size": size, "r_probe": probes, "r_remove": removal}
             ))
-        self.assertFalse(sweep.valid_pool({"pool_size": 6, "r_probe": 2, "r_remove": 1}))
+        self.assertFalse(sweep.valid_pool(
+            {"servers": 10, "pool_size": 6, "r_probe": 2, "r_remove": 1}))
 
     def test_ranking_requires_both_loads_and_uses_worst_comparator_ratio(self):
         with tempfile.TemporaryDirectory() as directory:

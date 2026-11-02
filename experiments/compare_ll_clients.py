@@ -260,7 +260,7 @@ def main(argv=None):
     runner.write_manifest(path, state)
     base = runner.options([
         "--config", str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"),
-        "--out", str(output), "--figure", "7", "--client-processes", "10",
+        "--servers", "10", "--out", str(output), "--figure", "7", "--client-processes", "10",
         "--routing-diagnostics", "--no-plot",
     ])
     base.clients = base.servers = base.workers = 10

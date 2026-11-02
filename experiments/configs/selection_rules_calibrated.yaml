@@ -1,10 +1,10 @@
-# Calibrated Figure 7 settings, adapted to the agreed 10x10 layout.
+# Calibrated Figure 7 settings, with a topology-sized layout.
 # This is a calibrated comparison, not the paper's literal parameter set.
 figure: "7"
 label: "Archived calibration: Q_RIF=0.50, Linear lambda=0.10, 8x antagonist"
-servers: 10
-clients: 10
-workers: 10
+servers: auto
+clients: auto
+workers: auto
 allocation: 0.25
 burst: 1.0
 cost_mean: 2562.5
@@ -18,8 +18,9 @@ phase_seconds: 35
 warmup_seconds: 5
 calibration_seconds: 20
 calibration_load: 0.05
-# Six entries follow the later real-process layout guidance, scaled to 10 servers.
-pool_size: 6
+# Target 60% of the fleet, capped to keep the reuse denominator positive.
+pool_size: auto
+pool_fraction: 0.6
 q_rif: 0.50
 linear_lambda: 0.10
 repeats: 3

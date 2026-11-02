@@ -30,12 +30,44 @@ and process logs. A failed trial fails the experiment, rather than producing a
 zero-valued latency bar. Children are terminated and reaped on success, failure,
 or interruption. No unrelated process is signalled.
 
-The default placement uses ten physical cores for ten servers, with one logical
-CPU selected from each core. All ten clients share both SMT threads of the
-eleventh physical core. Those two logical CPUs are **one physical core**, not
-two independent cores. The runner checks the actual allowed CPU topology and
-refuses insufficient cores. Pinning does not isolate a core from other users,
-and its unused SMT sibling can still experience unrelated host activity.
+The Figure 6, Figure 7 and calibrated Figure 7 profiles default to `servers: auto`:
+the number of physical cores available in the current CPU affinity mask minus
+one core reserved for clients. One logical CPU is selected per backend core;
+all clients share up to two SMT threads of the reserved core. SMT siblings are
+**one physical core**, not independent cores. At least four available physical
+cores are required for three servers and the client core. The runner refuses
+oversubscription. Under WSL, this uses the topology exposed by Linux, which may
+not describe the host's physical or heterogeneous cores accurately. Pinning
+does not isolate a core from other users or activity on its SMT sibling.
+
+Change only `servers` in the YAML, or pass `--servers N`, to resize regular runs.
+With `clients: auto` and `workers: auto`, both counts equal N; workers share the
+backend's single core and do not reserve additional cores. The automatic pool
+targets `floor(pool_fraction * N)`, with a minimum of two, capped below N and
+reduced when necessary to keep `(1-m/N)*r_probe-r_remove > 0`. The ordinary
+profiles use fraction .4; the calibrated profile uses .6. Default probes/query
+are `min(3,N)`, and removals/query are `min(1,(N-2)*r_probe/(2*N))`: this retains
+3/1 at ten and nine servers, while allowing a valid pool at three servers.
+Explicit numeric clients, workers, pool sizes and rates remain overrides;
+invalid explicit settings fail rather than being silently adjusted.
+
+```sh
+# Auto-detect layout and calibrate each regular experiment:
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/load_ramp.yaml --out results/figure6-new
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/selection_rules.yaml --out results/figure7-new
+# Choose nine servers; clients/workers become nine and the calibrated pool five:
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/selection_rules_calibrated.yaml \
+  --servers 9 --out results/figure7-nine
+```
+
+Work distribution, per-backend allocation/burst, antagonist timing, policy
+parameters and phase durations are not scaled with fleet size. Calibration
+automatically measures this fleet's nominal QPS and Linear alpha. These are
+scaled experiments, not a promise of numerical agreement with the paper.
+Historical results below retain their original ten-server layouts.
 
 ## Capacity and timings
 
@@ -47,7 +79,7 @@ Calibration validates actual CPU work and measures Linear's alpha from the
 median server elapsed time of successful requests admitted at RIF 1. This one
 alpha is frozen for all Figure 7 policies.
 
-The starting profiles use:
+At ten servers the starting profiles use:
 ten workers, a 4:1 burst/allocation ratio, and independently exponential
 antagonist intervals (reference Figure 6: 26.4 s ON / 5.6 s OFF; Figure 7:
 2 s ON / 8 s OFF). Its 10.25 ms virtual work mean is scaled to 2562.5 actual CPU
@@ -183,7 +215,7 @@ available capacity is 3.3 times allocation. CPU counters still measure only
 actual computation. The default multiplier of zero retains the protected
 allocation floor used by the accepted Figure 6 profile.
 
-The new run retains ten servers and ten clients, rather than the paper's
+The archived run used ten servers and ten clients, rather than the paper's
 100-by-100 fleet. Its six-entry pool fits our reuse formula.
 Server latency history is 300 ms;
 each trial has 5 s warmup followed by 30 s measurement. The alpha calibration
@@ -197,19 +229,39 @@ Charts identify the calibrated parameters explicitly.
 ```sh
 MPLBACKEND=Agg python -m experiments.sweep_figure7 \
   --out results/figure7-sweep --budget-hours 6
+# Or choose a fleet size; all size-dependent search settings follow it:
+MPLBACKEND=Agg python -m experiments.sweep_figure7 \
+  --servers 9 --out results/figure7-sweep-nine --budget-hours 6
 # Resume after interruption with the same committed implementation:
 MPLBACKEND=Agg python -m experiments.sweep_figure7 \
   --out results/figure7-sweep --budget-hours 6 --resume
 ```
 
-The sequential sweep keeps ten dedicated server cores and the same two client
-SMT threads. It screens 10/20/40 client processes and 1/2/10 workers per server.
+The sequential sweep uses the same topology-sized placement as regular runs.
+`--servers N` overrides detection; `--config PATH` selects a starting profile.
+It screens 1x/2x/4x the starting client count and 1/2/the starting worker count
+per server (10/20/40 clients and 1/2/10 workers at N=10 with default settings).
+Pool sizes target 20/40/60/80% of the actual fleet. Probes/query and removal
+rates remain independent search axes, with probe counts capped at N; invalid
+combinations are excluded and rounded duplicates removed in both screening
+and randomized interactions. The ten-server grid is unchanged.
+The antagonist-shape sweep also inherits the resolved layout and accepts
+`--servers N`.
 It then varies retained pool size independently of probes/query and removals,
 Q_RIF, Linear lambda, probe expiry, offered load, antagonist severity, duty
 cycle, and episode length. Pool/rate pairs must satisfy the actual positive
 reuse denominator; for example, pool=6 with two probes/query uses removal=.25,
 not the incompatible removal=1. The HCL threshold comes from recent raw probe
 history, not a forced hot/cold partition of the current pool.
+
+The sweep checkpoint records the resolved starting settings and fleet. Resume
+reuses the recorded server count rather than expanding when more cores become
+available, and rejects changed workload/layout settings or insufficient cores.
+Changed server/client CPU pinning is also rejected to avoid reusing calibration
+on different cores.
+Cells use the saved settings, not a freshly reread config. Legacy checkpoints
+without layout settings require a new output directory; never overwrite old
+results to resume under this implementation.
 
 Screening uses seed 301 and 15-second trials with three seconds of warmup.
 It first selects common pool settings by the worst pooled policy tail, then

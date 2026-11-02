@@ -56,6 +56,38 @@ def placement(servers):
             "physical_cores": cores, "clients_share_one_physical_core": True}
 
 
+def automatic_count(value):
+    return None if value == "auto" else int(value)
+
+
+def resolve_layout(args):
+    if args.servers is None:
+        args.servers = len(physical_cores()) - 1
+    if args.servers < 3:
+        raise ValueError("need at least three servers and one separate physical core for clients")
+    if args.clients is None:
+        args.clients = args.servers
+    if args.workers is None:
+        args.workers = args.servers
+    if args.r_probe is None:
+        args.r_probe = min(3, args.servers)
+    if args.r_remove is None:
+        args.r_remove = min(1, (args.servers - 2) * args.r_probe / args.servers / 2)
+    if not (math.isfinite(args.r_probe) and 0 < args.r_probe <= args.servers
+            and math.isfinite(args.r_remove) and args.r_remove >= 0):
+        raise ValueError("probe rate must be in (0,servers] and removal rate nonnegative")
+    if not math.isfinite(args.pool_fraction) or not 0 < args.pool_fraction < 1:
+        raise ValueError("pool-fraction must be in (0,1)")
+    if args.pool_size is None:
+        size = min(args.servers - 1, max(2, math.floor(args.servers * args.pool_fraction)))
+        while size >= 2 and (1 - size / args.servers) * args.r_probe - args.r_remove <= 0:
+            size -= 1
+        if size < 2:
+            raise ValueError("no valid automatic pool for these probe/removal rates")
+        args.pool_size = size
+    return args
+
+
 def receive_exact(conn, size):
     data = b""
     while len(data) < size:
@@ -355,6 +387,9 @@ def run(args, calibration=None):
     ):
         raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
     topology = placement(args.servers)
+    print(f"Layout: {args.servers} servers, {args.clients} clients, "
+          f"{args.workers} workers/backend, pool={args.pool_size}, "
+          f"probes/query={args.r_probe:g}, removals/query={args.r_remove:g}", flush=True)
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
@@ -442,12 +477,15 @@ def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path)
     parser.add_argument("--figure", choices=("smoke", "6", "7"), default="smoke")
-    parser.add_argument("--servers", type=int, default=10)
-    parser.add_argument("--clients", type=int, default=10)
+    parser.add_argument("--servers", type=automatic_count,
+                        help="backend count or auto (default: available physical cores minus one)")
+    parser.add_argument("--clients", type=automatic_count,
+                        help="logical client count or auto (default: servers)")
     parser.add_argument("--client-processes", type=int,
                         help="host independent logical clients in this many processes (default: clients)")
     parser.add_argument("--routing-diagnostics", action="store_true")
-    parser.add_argument("--workers", type=int, default=10)
+    parser.add_argument("--workers", type=automatic_count,
+                        help="workers per backend or auto (default: servers; share one core)")
     parser.add_argument("--slow-servers", type=int, default=0)
     parser.add_argument("--slow-multiplier", type=int, default=2)
     parser.add_argument("--retain-latency", action="store_true")
@@ -466,9 +504,14 @@ def options(argv=None):
     parser.add_argument("--warmup-seconds", type=float, default=5)
     parser.add_argument("--calibration-seconds", type=float, default=20)
     parser.add_argument("--calibration-load", type=float, default=.1)
-    parser.add_argument("--pool-size", type=int, default=4)
-    parser.add_argument("--r-probe", type=float, default=3)
-    parser.add_argument("--r-remove", type=float, default=1)
+    parser.add_argument("--pool-size", type=automatic_count,
+                        help="pool entries or auto (default: largest valid size up to pool-fraction)")
+    parser.add_argument("--pool-fraction", type=float, default=.4,
+                        help="target automatic pool fraction of fleet (default: .4)")
+    parser.add_argument("--r-probe", type=float,
+                        help="probes per query (default: min(3,servers))")
+    parser.add_argument("--r-remove", type=float,
+                        help="removals per query (default: min(1, half the pool-of-two probe gain))")
     parser.add_argument("--probe-max-age-ms", type=int, default=1000)
     parser.add_argument("--yarp-poll-ms", type=float, default=0,
                         help="0 matches Prequal's estimated probe budget; 500 retains paper interval")
@@ -495,7 +538,7 @@ def options(argv=None):
         if not isinstance(config, dict) or set(config) - known:
             raise ValueError("config must be a mapping of known option names")
         parser.set_defaults(**config)
-    return parser.parse_args(argv)
+    return resolve_layout(parser.parse_args(argv))
 
 
 if __name__ == "__main__":

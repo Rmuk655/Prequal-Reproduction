@@ -18,12 +18,12 @@ from experiments import run_experiment as runner
 POOLED = ["prequal", "c3", "linear"]
 LOCAL = ["least_loaded", "ll_po2c", "yarp_po2c"]
 KEYS = [
-    "clients", "workers", "pool_size", "r_probe", "r_remove", "q_rif", "linear_lambda",
+    "servers", "clients", "workers", "pool_size", "r_probe", "r_remove", "q_rif", "linear_lambda",
     "antagonist_multiplier", "antagonist_on_ms", "antagonist_off_ms", "probe_max_age_ms",
     "antagonist_pattern", "yarp_poll_ms",
 ]
-POOLS = [(2, 1, .25), (2, 2, 1), (4, 2, 1), (6, 2, .25), (4, 3, 1),
-         (6, 3, 1), (8, 3, .25), (6, 6, 1), (8, 6, 1)]
+POOL_SETTINGS = [(.2, 1, .25), (.2, 2, 1), (.4, 2, 1), (.6, 2, .25), (.4, 3, 1),
+                 (.6, 3, 1), (.8, 3, .25), (.6, 6, 1), (.8, 6, 1)]
 QUANTILES = [0, .25, .5, .75, .9, 1]
 LAMBDAS = [0, .1, .25, .5, .75, 1]
 PATTERNS = [(200, 800), (2000, 8000), (10000, 40000),
@@ -47,11 +47,30 @@ def identity(value):
 
 
 def valid_pool(profile):
-    return (1 - profile["pool_size"] / 10) * profile["r_probe"] - profile["r_remove"] > 0
+    servers = profile["servers"]
+    return (2 <= profile["pool_size"] < servers
+            and 0 < profile["r_probe"] <= servers and profile["r_remove"] >= 0
+            and (1 - profile["pool_size"] / servers)
+            * profile["r_probe"] - profile["r_remove"] > 0)
+
+
+def pool_options(servers):
+    options = []
+    for fraction, probes, removal in POOL_SETTINGS:
+        size = min(servers - 1, max(2, math.floor(fraction * servers)))
+        probes = min(probes, servers)
+        option = (size, probes, removal)
+        if option not in options and valid_pool({
+            "servers": servers, "pool_size": size, "r_probe": probes, "r_remove": removal,
+        }):
+            options.append(option)
+    if not options:
+        raise ValueError("no valid sweep pool combinations for this fleet")
+    return options
 
 
 class Sweep:
-    def __init__(self, output, hours, resume=False):
+    def __init__(self, output, hours, resume=False, servers=None, config=None):
         self.output = Path(output).resolve()
         self.path = self.output / "sweep.json"
         commit = subprocess.check_output(
@@ -63,21 +82,42 @@ class Sweep:
                 raise ValueError("resume must keep the original runtime budget")
             if self.state["source_commit"] != commit:
                 raise ValueError("resume requires the same committed implementation")
+            if "base" not in self.state:
+                raise ValueError("legacy sweep lacks layout settings; use a new output directory")
+            if servers is None:
+                servers = self.state["base"]["servers"]
+        config = config or runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"
+        options = ["--config", str(config), "--out", "unused"]
+        if servers is not None:
+            options += ["--servers", str(servers)]
+        defaults = runner.options(options)
+        if defaults.figure != "7":
+            raise ValueError("Figure 7 sweep requires a Figure 7 config")
+        settings = {key: str(value) if isinstance(value, Path) else value
+                    for key, value in vars(defaults).items()}
+        self.base = {key: getattr(defaults, key) for key in KEYS}
+        self.base.update(q_rif=.75, linear_lambda=.5)
+        if not valid_pool(self.base):
+            raise ValueError("initial pool/rate settings are invalid for the configured fleet")
+        topology = runner.placement(defaults.servers)
+        pinning = {key: topology[key] for key in ("server_cpus", "client_cpus")}
+        self.pools = pool_options(defaults.servers)
+        if resume:
+            if (identity(self.state["base"]) != identity(self.base)
+                    or self.state["config_settings"] != settings):
+                raise ValueError("resume requires the original experiment settings")
+            if self.state["pinning"] != pinning:
+                raise ValueError("resume requires the original server/client CPU pinning")
         else:
             self.output.mkdir(parents=True, exist_ok=False)
             self.state = {"budget_hours": hours, "source_commit": commit,
+                          "base": self.base, "config_settings": settings, "pinning": pinning,
                           "elapsed_seconds": 0, "cells": {},
                           "calibrations": {}, "status": "screening", "selected": []}
         self.started = time.monotonic()
         self.previous_elapsed = self.state["elapsed_seconds"]
         self.deadline = self.started + hours * 3600 - self.previous_elapsed
         self.screen_deadline = self.started + hours * 3600 * .65 - self.previous_elapsed
-        defaults = runner.options([
-            "--config", str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"),
-            "--out", "unused",
-        ])
-        self.base = {key: getattr(defaults, key) for key in KEYS}
-        self.base.update(q_rif=.75, linear_lambda=.5)
         self.save()
 
     def save(self):
@@ -98,25 +138,24 @@ class Sweep:
             raise BudgetExpired("remaining budget reserved for confirmation or cleanup")
 
     def cell(self, profile, policy, load, seed, stage, duration=20, warmup=5):
+        if profile["servers"] != self.base["servers"] or not valid_pool(profile):
+            raise ValueError("cell needs the sweep's fleet and valid pool/rate settings")
         key = identity([profile, policy, load, seed, duration, warmup])
         if key in self.state["cells"]:
             return self.state["cells"][key]
         limit = self.deadline if stage == "confirmation" else self.screen_deadline
         self.check_time(limit, duration + 180)
         directory = self.output / "cells" / key
-        args = runner.options([
-            "--config", str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"),
-            "--out", str(directory),
-        ])
+        args = argparse.Namespace(**self.state["config_settings"])
+        args.out = str(directory)
         for name, value in profile.items():
             setattr(args, name, value)
-        args.servers = 10
         args.repeats, args.repeat_seeds = 1, [seed]
         args.policies, args.loads, args.no_plot = [policy], [load], True
         args.phase_seconds, args.warmup_seconds = duration, warmup
         record = {"id": key, "stage": stage, "profile": profile, "policy": policy,
                   "load": load, "seed": seed, "path": str(directory), "status": "running"}
-        print(f"{stage}: clients={args.clients} workers={args.workers} "
+        print(f"{stage}: servers={args.servers} clients={args.clients} workers={args.workers} "
               f"policy={policy} load={load:g} seed={seed} cell={key}", flush=True)
         try:
             # Reuse only calibrations with identical hardware/workload controls.
@@ -212,8 +251,8 @@ class Sweep:
 
     def screen(self):
         contexts = []
-        for clients in (10, 20, 40):
-            for workers in (1, 2, 10):
+        for clients in (self.base["clients"] * factor for factor in (1, 2, 4)):
+            for workers in dict.fromkeys((1, 2, self.base["workers"])):
                 profile = {**self.base, "clients": clients, "workers": workers}
                 self.profile(profile, POOLED + LOCAL)
                 contexts.append(profile)
@@ -221,10 +260,8 @@ class Sweep:
         tuned = []
         for context in contexts:
             pools = []
-            for size, probes, removal in POOLS:
+            for size, probes, removal in self.pools:
                 profile = {**context, "pool_size": size, "r_probe": probes, "r_remove": removal}
-                if not valid_pool(profile):
-                    raise ValueError("invalid built-in pool combination")
                 self.profile(profile)
                 pools.append(profile)
             # First choose common information settings by the worst pooled tail.
@@ -257,7 +294,7 @@ class Sweep:
             if not tuned:
                 break
             context = rng.choice(tuned)
-            size, probes, removal = rng.choice(POOLS)
+            size, probes, removal = rng.choice(self.pools)
             on, off = rng.choice(PATTERNS)
             self.profile({**context, "pool_size": size, "r_probe": probes, "r_remove": removal,
                           "q_rif": rng.choice(QUANTILES), "linear_lambda": rng.choice(LAMBDAS),
@@ -300,6 +337,7 @@ class Sweep:
                 manifest["settings"]["no_plot"] = False
                 manifest["settings"]["label"] = (
                     f"Held-out calibrated profile {number + 1}: "
+                    f'{profile["servers"]} servers, '
                     f'{profile["clients"]} clients, {profile["workers"]} workers; '
                     f'Q_RIF={profile["q_rif"]:g}; Linear lambda=.5; '
                     f'{profile.get("antagonist_pattern", "exponential")} antagonist'
@@ -323,10 +361,14 @@ def main(argv=None):
     parser.add_argument("--out", required=True)
     parser.add_argument("--budget-hours", type=float, default=6)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--servers", type=int,
+                        help="backend count (default: config, otherwise physical cores minus one)")
+    parser.add_argument("--config", type=Path,
+                        help="starting profile (default: selection_rules_calibrated.yaml)")
     args = parser.parse_args(argv)
     if not math.isfinite(args.budget_hours) or not 0 < args.budget_hours <= 6:
         parser.error("budget-hours must be in (0,6]")
-    sweep = Sweep(args.out, args.budget_hours, args.resume)
+    sweep = Sweep(args.out, args.budget_hours, args.resume, args.servers, args.config)
     try:
         if not sweep.state["selected"]:
             try:
