@@ -72,6 +72,8 @@ jobs:
           cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo -DPython3_EXECUTABLE="$PWD/.venv/bin/python"
           cmake --build build --parallel 2
 
+      # The analysis tests include header-only client streams: independent Poisson
+      # generators may legitimately receive zero arrivals at low per-process rates.
       - name: Run C++ and backend integration tests
         run: ctest --test-dir build --output-on-failure
 
