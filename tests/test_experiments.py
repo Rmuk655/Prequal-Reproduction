@@ -7,6 +7,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import subprocess
 from unittest.mock import patch
 
 
@@ -23,6 +24,125 @@ class RunnerTests(unittest.TestCase):
                                 return_value=[[2 * i, 2 * i + 1] for i in range(11)])
         topology.start()
         self.addCleanup(topology.stop)
+
+    def test_shared_core_defaults_pack_ninety_servers_and_reserve_two_client_cores(self):
+        args = runner.options(["--out", "unused", "--servers-per-core", "10",
+                               "--client-cores", "2"])
+        self.assertEqual((args.servers, args.clients, args.workers, args.client_processes),
+                         (90, 90, 1, 2))
+        self.assertEqual((args.allocation, args.burst), (.025, .1))
+        topology = runner.experiment_placement(args)
+        self.assertEqual(topology["server_cpus"], [2 * core for core in range(9) for _ in range(10)])
+        self.assertEqual(topology["client_cpus"], [18, 19, 20, 21])
+        self.assertFalse(topology["clients_share_one_physical_core"])
+        with self.assertRaisesRegex(ValueError, "available physical cores"):
+            runner.placement(100, 10, 2)
+
+    def test_auto_fit_uses_requested_core_budget_and_fifty_clients_per_logical_cpu(self):
+        args = runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
+                               "--server-cores", "5"])
+        self.assertEqual((args.servers_per_core, args.client_cores, args.client_logical_cpus),
+                         (20, 1, 2))
+        self.assertEqual((args.allocation, args.burst), (.0125, .05))
+        self.assertEqual((args.workers, args.client_processes), (1, 2))
+        topology = runner.experiment_placement(args)
+        self.assertEqual(topology["server_cpus"],
+                         [2 * core for core in range(5) for _ in range(20)])
+        self.assertEqual(topology["client_cpus"], [20, 21])
+        self.assertFalse(topology["exclusive_cores"])
+        args = runner.options(["--out", "unused", "--servers", "100", "--clients", "151",
+                               "--auto-fit"])
+        self.assertEqual((args.client_cores, args.client_logical_cpus, args.server_cores,
+                          args.servers_per_core), (2, 4, 9, 12))
+        self.assertEqual(len(runner.experiment_placement(args)["client_cpus"]), 4)
+        self.assertEqual(len(set(runner.experiment_placement(args)["server_cpus"])), 9)
+
+    def test_auto_fit_checks_client_demand_without_counting_smt_as_backend_cores(self):
+        with patch.object(runner, "physical_cores", return_value=[[i] for i in range(6)]):
+            args = runner.options(["--out", "unused", "--servers", "100", "--auto-fit"])
+            self.assertEqual((args.client_cores, args.server_cores, args.servers_per_core),
+                             (2, 4, 25))
+            self.assertEqual(runner.experiment_placement(args)["client_cpus"], [4, 5])
+        for extra, message in (
+            (["--server-cores", "11"], "backend physical cores"),
+            (["--client-cores", "1", "--clients", "101"], "clients need"),
+            (["--clients", "1100"], "backend physical cores"),
+            (["--servers-per-core", "10"], "do not also set"),
+            (["--clients-per-cpu", "0"], "clients-per-cpu"),
+        ):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, message):
+                runner.options(["--out", "unused", "--servers", "100", "--auto-fit", *extra])
+        with self.assertRaisesRegex(ValueError, "requires --auto-fit"):
+            runner.options(["--out", "unused", "--server-cores", "5"])
+
+    def test_uneven_packing_rounds_quota_down_to_systemd_percentage_precision(self):
+        args = runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
+                               "--server-cores", "8"])
+        self.assertEqual(args.servers_per_core, 13)
+        self.assertEqual((args.burst, args.allocation), (.0769, .019225))
+        quota = runner.backend_cpu_quota(args)
+        self.assertLessEqual(quota, 1 / 13)
+        self.assertIn("--property=CPUQuota=7.69%", runner.quota_command("test", quota))
+
+    def test_shared_core_requires_positive_packing_and_explicit_capacities_must_fit(self):
+        for flag in ("--servers-per-core", "--client-cores"):
+            with self.assertRaisesRegex(ValueError, "must be positive"):
+                runner.options(["--out", "unused", flag, "0"])
+        args = runner.options(["--out", "unused", "--servers-per-core", "10",
+                               "--allocation", ".25"])
+        with self.assertRaisesRegex(ValueError, "1/servers-per-core"):
+            runner.run(args)
+
+    def test_quota_launcher_limits_only_backend_service_and_stops_owned_units(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = runner.Processes()
+            child = unittest.mock.Mock()
+            child.poll.return_value = None
+            with patch.object(runner.subprocess, "Popen", return_value=child) as launch:
+                _, command = process.launch(["/bin/sleep", "1"], [0],
+                                            Path(directory) / "server-0.log", cpu_quota=.1)
+                self.assertIn("--property=CPUQuota=10.00%", command)
+                self.assertIn("--property=CPUQuotaPeriodSec=100ms", command)
+                self.assertEqual(command[-5:], ["taskset", "-c", "0", "/bin/sleep", "1"])
+                self.assertEqual(launch.call_args.args[0], command)
+            unit = process.units[0][0]
+            with patch.object(process, "quota_snapshot", return_value={"cpu_max": ["10000", "100000"]}), \
+                 patch.object(runner.subprocess, "run") as stop:
+                process.close()
+            self.assertEqual(stop.call_args.args[0], ["systemctl", "--user", "stop", unit])
+            self.assertEqual(json.loads((Path(directory) / "server-0.cgroup.json").read_text()),
+                             {"cpu_max": ["10000", "100000"]})
+            child.terminate.assert_called_once()
+
+    def test_quota_failure_is_reported_and_owned_children_are_still_reaped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = runner.Processes()
+            child = unittest.mock.Mock()
+            child.poll.return_value = None
+            with patch.object(runner.subprocess, "Popen", return_value=child):
+                process.launch(["/bin/sleep", "1"], [0],
+                               Path(directory) / "server-0.log", cpu_quota=.1)
+            with patch.object(process, "quota_snapshot", side_effect=RuntimeError("missing quota")), \
+                 patch.object(runner.subprocess, "run"):
+                with self.assertRaisesRegex(RuntimeError, "missing quota"):
+                    process.close()
+            child.wait.assert_called_once()
+            self.assertTrue(process.logs[0].closed)
+        args = runner.options(["--out", "unused", "--servers-per-core", "10"])
+        with patch.object(runner.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 1, "", "CPU controller denied")):
+            with self.assertRaisesRegex(RuntimeError, "CPU controller denied"):
+                runner.check_cpu_quota(args)
+        with patch.object(runner.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, '["max", "100000"]', "")):
+            with self.assertRaisesRegex(RuntimeError, "did not enforce"):
+                runner.check_cpu_quota(args)
+        with patch.object(runner.subprocess, "run",
+                          return_value=subprocess.CompletedProcess([], 0, '["10000", "100000"]', "")):
+            runner.check_cpu_quota(args)
+        with patch.object(runner.Path, "is_file", return_value=False):
+            with self.assertRaisesRegex(RuntimeError, "requires cgroup v2"):
+                runner.check_cpu_quota(args)
 
     def test_regular_figures_derive_layout_from_available_physical_cores(self):
         for cores, servers in ((10, 9), (65, 64)):

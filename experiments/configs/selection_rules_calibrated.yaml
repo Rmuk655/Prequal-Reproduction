@@ -5,8 +5,8 @@ label: "Archived calibration: Q_RIF=0.50, Linear lambda=0.10, 8x antagonist"
 servers: auto
 clients: auto
 workers: auto
-allocation: 0.25
-burst: 1.0
+allocation: auto
+burst: auto
 cost_mean: 2562.5
 cost_sd: 2562.5
 antagonist_on_ms: 2000

@@ -74,7 +74,8 @@ def write_capacity(driver):
                            (int(rows[-1]["elapsed_us"]) - int(rows[0]["elapsed_us"])) / allocation)
                 rifs.extend(int(r["rif"]) for r in rows)
             sent = received = failed = 0
-            for client in range(manifest["settings"]["clients"]):
+            settings = manifest["settings"]
+            for client in range(settings.get("client_processes") or settings["clients"]):
                 path = Path(trial["path"]) / f"client-{client}.log"
                 text = path.read_text()
                 sent_match = re.search(r"^probes\s+sent=(\d+)", text, re.MULTILINE)
@@ -103,10 +104,21 @@ def main(argv=None):
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--servers", type=int,
                         help="backend count (default: available physical cores minus one)")
+    parser.add_argument("--servers-per-core", type=int,
+                        help="backends per core; >1 requires user systemd CPU quotas")
+    parser.add_argument("--client-cores", type=int, help="physical cores reserved for clients")
+    parser.add_argument("--auto-fit", action="store_true", default=None,
+                        help="fit requested servers after reserving client CPUs")
+    parser.add_argument("--server-cores", type=int, help="backend core budget for --auto-fit")
+    parser.add_argument("--clients-per-cpu", type=int,
+                        help="logical clients per client CPU in --auto-fit (default: 50)")
     args = parser.parse_args(argv)
     if not math.isfinite(args.budget_hours) or not 0 < args.budget_hours <= 6:
         parser.error("budget-hours must be in (0,6]")
-    driver = Sweep(args.out, args.budget_hours, args.resume, args.servers)
+    driver = Sweep(args.out, args.budget_hours, args.resume, args.servers,
+                   servers_per_core=args.servers_per_core, client_cores=args.client_cores,
+                   auto_fit=args.auto_fit, server_cores=args.server_cores,
+                   clients_per_cpu=args.clients_per_cpu, client_multiplier=1)
     families = profiles(driver.base)
     try:
         try:

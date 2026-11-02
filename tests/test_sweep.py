@@ -59,7 +59,57 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(record["status"], "failed")
             self.assertEqual(seen, [(9, 9, 9, 5)])
             self.assertEqual(calibrate.call_args.args[0].servers, 9)
-            placement.assert_called_once_with(9)
+            placement.assert_called_once_with(9, 1, 1)
+
+    def test_shared_core_sweep_uses_and_restores_packing_and_client_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sweep"
+            with patch.object(sweep.runner, "check_cpu_quota"):
+                driver = sweep.Sweep(output, 1, servers_per_core=10, client_cores=2)
+                self.assertEqual((driver.base["servers"], driver.base["workers"]), (90, 1))
+                settings = driver.state["config_settings"]
+                self.assertEqual((settings["allocation"], settings["burst"]), (.025, .1))
+                self.assertEqual(settings["client_processes"], 2)
+                self.assertEqual(len(set(driver.state["pinning"]["server_cpus"])), 9)
+                self.assertEqual(len(driver.state["pinning"]["client_cpus"]), 4)
+                resumed = sweep.Sweep(output, 1, resume=True)
+                self.assertEqual(resumed.state["config_settings"], settings)
+
+    def test_shared_core_cell_collects_logs_per_process_not_per_logical_client(self):
+        def run(args, calibration):
+            directory = Path(args.out)
+            directory.mkdir(parents=True)
+            (directory / "summary.csv").write_text("p99_us\n1000\n")
+            logs = directory / "prequal-90-r0"
+            logs.mkdir()
+            for index in range(args.client_processes):
+                (logs / f"client-{index}.log").write_text("probes sent=7\n")
+            return {"trials": [{"client_cpu_seconds": 1, "client_wall_seconds": 5}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(sweep.runner, "check_cpu_quota"):
+                driver = sweep.Sweep(Path(directory) / "sweep", 1,
+                                     servers_per_core=10, client_cores=2)
+            with patch.object(sweep.runner, "calibrate", return_value={}), \
+                 patch.object(sweep.runner, "run", side_effect=run):
+                record = driver.cell(driver.base, "prequal", .9, 301, "screen")
+            self.assertEqual(record["status"], "complete")
+            self.assertEqual(record["probes_sent"], 14)
+
+    def test_auto_fit_sweep_reserves_for_largest_client_context_and_freezes_layout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "sweep"
+            with patch.object(sweep.runner, "check_cpu_quota"):
+                driver = sweep.Sweep(output, 1, servers=100, auto_fit=True, server_cores=5)
+                settings = driver.state["config_settings"]
+                self.assertEqual((settings["clients"], settings["client_logical_cpus"],
+                                  settings["client_processes"], settings["client_cores"]),
+                                 (100, 8, 8, 4))
+                self.assertEqual((settings["servers_per_core"], settings["burst"]), (20, .05))
+                resumed = sweep.Sweep(output, 1, resume=True)
+                self.assertEqual(resumed.state["config_settings"], settings)
+                with self.assertRaisesRegex(ValueError, "original experiment settings"):
+                    sweep.Sweep(output, 1, resume=True, clients_per_cpu=100)
 
     def test_layout_is_validated_before_creating_sweep_output(self):
         with tempfile.TemporaryDirectory() as directory:

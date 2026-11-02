@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import time
+import uuid
 
 import yaml
 
@@ -47,28 +48,90 @@ def physical_cores():
     return list(groups.values())
 
 
-def placement(servers):
+def placement(servers, servers_per_core=1, client_cores=1):
     cores = physical_cores()
-    if len(cores) < servers + 1:
-        raise ValueError(f"{servers} servers need {servers + 1} available physical cores including clients")
-    client_cpus = cores[-1][:2]
-    return {"server_cpus": [c[0] for c in cores[:servers]], "client_cpus": client_cpus,
-            "physical_cores": cores, "clients_share_one_physical_core": True}
+    needed = math.ceil(servers / servers_per_core)
+    if len(cores) < needed + client_cores:
+        raise ValueError(f"{servers} servers need {needed + client_cores} available physical cores "
+                         f"including {client_cores} client cores")
+    client_cpus = [cpu for core in cores[-client_cores:] for cpu in core[:2]]
+    return {"server_cpus": [cores[i // servers_per_core][0] for i in range(servers)],
+            "client_cpus": client_cpus, "physical_cores": cores,
+            "clients_share_one_physical_core": client_cores == 1,
+            "servers_per_core": servers_per_core, "client_cores": client_cores}
+
+
+def experiment_placement(args):
+    topology = placement(args.servers, args.servers_per_core, args.client_cores)
+    if args.auto_fit:
+        topology["client_cpus"] = topology["client_cpus"][:args.client_logical_cpus]
+    topology["exclusive_cores"] = False
+    return topology
 
 
 def automatic_count(value):
     return None if value == "auto" else int(value)
 
 
+def automatic_capacity(value):
+    return None if value == "auto" else float(value)
+
+
+def backend_cpu_quota(args):
+    quota = (10000 // args.servers_per_core) / 10000
+    if quota <= 0:
+        raise ValueError("servers-per-core exceeds supported CPU quota precision")
+    return quota
+
+
 def resolve_layout(args):
+    if args.servers_per_core < 1 or (args.client_cores is not None and args.client_cores < 1):
+        raise ValueError("servers-per-core and client-cores must be positive")
+    if args.clients_per_cpu < 1:
+        raise ValueError("clients-per-cpu must be positive")
+    if args.server_cores is not None and (not args.auto_fit or args.server_cores < 1):
+        raise ValueError("server-cores must be positive and requires --auto-fit")
+    if args.auto_fit and args.servers_per_core != 1:
+        raise ValueError("--auto-fit calculates packing; do not also set --servers-per-core")
     if args.servers is None:
-        args.servers = len(physical_cores()) - 1
+        args.servers = (len(physical_cores()) - (args.client_cores or 1)) * args.servers_per_core
     if args.servers < 3:
         raise ValueError("need at least three servers and one separate physical core for clients")
     if args.clients is None:
         args.clients = args.servers
+    args.client_logical_cpus = None
+    if args.auto_fit:
+        cores = physical_cores()
+        args.client_logical_cpus = max(1, math.ceil(args.clients / args.clients_per_cpu))
+        if args.client_cores is None:
+            count = 0
+            args.client_cores = 0
+            for core in reversed(cores):
+                count += len(core[:2])
+                args.client_cores += 1
+                if count >= args.client_logical_cpus:
+                    break
+        reserved = cores[-args.client_cores:]
+        if sum(len(core[:2]) for core in reserved) < args.client_logical_cpus:
+            raise ValueError(f"{args.clients} clients need {args.client_logical_cpus} logical CPUs "
+                             f"at {args.clients_per_cpu} clients/CPU; increase --client-cores")
+        available = len(cores) - args.client_cores
+        if available < 1 or (args.server_cores is not None and args.server_cores > available):
+            raise ValueError(f"only {max(0, available)} backend physical cores remain after "
+                             "reserving client cores; reduce clients or the backend core budget")
+        if args.server_cores is None:
+            args.server_cores = available
+        args.servers_per_core = math.ceil(args.servers / args.server_cores)
+    elif args.client_cores is None:
+        args.client_cores = 1
     if args.workers is None:
-        args.workers = args.servers
+        args.workers = 1 if args.servers_per_core > 1 else args.servers
+    if args.client_processes is None and (args.servers_per_core > 1 or args.auto_fit):
+        args.client_processes = min(args.clients, args.client_logical_cpus or args.client_cores)
+    if args.allocation is None:
+        args.allocation = .25 * backend_cpu_quota(args)
+    if args.burst is None:
+        args.burst = backend_cpu_quota(args)
     if args.r_probe is None:
         args.r_probe = min(3, args.servers)
     if args.r_remove is None:
@@ -86,6 +149,43 @@ def resolve_layout(args):
             raise ValueError("no valid automatic pool for these probe/removal rates")
         args.pool_size = size
     return args
+
+
+def quota_command(unit, quota):
+    return ["systemd-run", "--user", "--quiet", "--wait", "--pipe", "--collect",
+            f"--unit={unit}", f"--property=CPUQuota={quota * 100:.2f}%",
+            "--property=CPUQuotaPeriodSec=100ms", "--property=CPUAccounting=yes",
+            "--property=KillMode=control-group", "--property=TimeoutStopSec=5s"]
+
+
+def check_cpu_quota(args):
+    if args.servers_per_core == 1:
+        return
+    controllers = Path("/sys/fs/cgroup/cgroup.controllers")
+    if not controllers.is_file() or "cpu" not in controllers.read_text().split():
+        raise RuntimeError("shared-core mode requires cgroup v2 with the CPU controller")
+    unit = f"prequal-check-{uuid.uuid4().hex}"
+    script = (
+        "import json\n"
+        "from pathlib import Path\n"
+        "group = next(line[3:] for line in Path('/proc/self/cgroup').read_text().splitlines() "
+        "if line.startswith('0::'))\n"
+        "print(json.dumps((Path('/sys/fs/cgroup') / group.lstrip('/') / 'cpu.max').read_text().split()))\n"
+    )
+    quota = backend_cpu_quota(args)
+    try:
+        result = subprocess.run(
+            [*quota_command(unit, quota), sys.executable, "-c", script],
+            capture_output=True, text=True, timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as error:
+        raise RuntimeError(f"cannot verify user systemd CPU quota: {error}") from error
+    if result.returncode:
+        raise RuntimeError(f"user systemd CPU quota unavailable: {result.stderr.strip()}")
+    maximum = json.loads(result.stdout)
+    if (maximum[0] == "max" or int(maximum[1]) <= 0
+            or abs(int(maximum[0]) / int(maximum[1]) - quota) > 1e-5):
+        raise RuntimeError(f"user systemd did not enforce the requested CPU quota: {maximum}")
 
 
 def receive_exact(conn, size):
@@ -120,16 +220,59 @@ class Processes:
     def __init__(self):
         self.children = []
         self.logs = []
+        self.units = []
 
-    def launch(self, args, cpus, log):
+    def launch(self, args, cpus, log, cpu_quota=None):
         stream = Path(log).open("w")
         self.logs.append(stream)
         command = ["taskset", "-c", ",".join(map(str, cpus)), *map(str, args)]
+        if cpu_quota is not None:
+            unit = f"prequal-backend-{uuid.uuid4().hex}"
+            self.units.append((unit, Path(log), cpu_quota))
+            command = [*quota_command(unit, cpu_quota), *command]
         child = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
         self.children.append(child)
         return child, command
 
+    def quota_snapshot(self, unit, quota):
+        group = subprocess.check_output(
+            ["systemctl", "--user", "show", unit, "--property=ControlGroup", "--value"],
+            text=True, timeout=10,
+        ).strip()
+        if not group or not group.startswith("/"):
+            raise RuntimeError(f"missing CPU cgroup for {unit}")
+        directory = Path("/sys/fs/cgroup") / group.lstrip("/")
+        maximum = (directory / "cpu.max").read_text().split()
+        if maximum[0] == "max" or abs(int(maximum[0]) / int(maximum[1]) - quota) > 1e-5:
+            raise RuntimeError(f"CPU quota was not enforced for {unit}: {maximum}")
+        stat = dict(line.split() for line in (directory / "cpu.stat").read_text().splitlines())
+        pids = [int(value) for value in (directory / "cgroup.procs").read_text().split()]
+        return {"unit": unit, "cgroup": group, "cpu_max": maximum,
+                "cpu_stat": {key: int(value) for key, value in stat.items()},
+                "sample_monotonic_us": time.monotonic_ns() // 1000,
+                "affinity": {str(pid): sorted(os.sched_getaffinity(pid)) for pid in pids}}
+
     def close(self):
+        error = None
+        for unit, log, quota in self.units:
+            try:
+                write_manifest(log.with_suffix(".cgroup.json"), self.quota_snapshot(unit, quota))
+            except (OSError, RuntimeError, subprocess.SubprocessError) as failure:
+                error = failure
+        if self.units:
+            try:
+                subprocess.run(["systemctl", "--user", "stop", *[u for u, _, _ in self.units]],
+                               check=True, capture_output=True, text=True, timeout=30)
+            except (OSError, subprocess.SubprocessError) as failure:
+                error = failure
+                try:
+                    subprocess.run(
+                        ["systemctl", "--user", "kill", "--kill-whom=all", "--signal=KILL",
+                         *[u for u, _, _ in self.units]],
+                        check=True, capture_output=True, text=True, timeout=10,
+                    )
+                except (OSError, subprocess.SubprocessError) as kill_failure:
+                    error = kill_failure
         # Only children launched by this experiment are ever signalled.
         for child in self.children:
             if child.poll() is None:
@@ -143,6 +286,8 @@ class Processes:
                 child.wait(timeout=5)
         for stream in self.logs:
             stream.close()
+        if error is not None:
+            raise RuntimeError(f"CPU quota accounting/cleanup failed: {error}") from error
 
     def __enter__(self):
         return self
@@ -173,7 +318,12 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             "--seed", (args.seed if seed is None else seed) + 1009 * i,
             "--metrics", directory / f"server-{i}.csv",
         ]
-        child, actual = processes.launch(command, [cpu], directory / f"server-{i}.log")
+        log = directory / f"server-{i}.log"
+        if args.servers_per_core > 1:
+            child, actual = processes.launch(command, [cpu], log,
+                                            cpu_quota=backend_cpu_quota(args))
+        else:
+            child, actual = processes.launch(command, [cpu], log)
         commands.append(actual)
         ready_by = time.monotonic() + 10
         while True:
@@ -183,6 +333,14 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
                 payload, midpoint = rpc(port, 7, 8)
                 _, _, elapsed_us, _, _ = struct.unpack("!QQQII", payload)
                 starts.append(midpoint - elapsed_us)
+                if args.servers_per_core > 1:
+                    unit, _, quota = processes.units[-1]
+                    snapshot = processes.quota_snapshot(unit, quota)
+                    if not snapshot["affinity"] or any(
+                        allowed != [cpu] for allowed in snapshot["affinity"].values()
+                    ):
+                        raise RuntimeError(f"server {i} did not retain CPU affinity {cpu}")
+                    write_manifest(log.with_suffix(".cgroup.json"), snapshot)
                 break
             except (OSError, RuntimeError):
                 if time.monotonic() >= ready_by:
@@ -336,8 +494,8 @@ def run(args, calibration=None):
         raise ValueError("slow-servers must be in [0,servers] and slow-multiplier in [1,16]")
     if args.client_processes is not None and not 1 <= args.client_processes <= args.clients:
         raise ValueError("client-processes must be in [1,clients]")
-    if not 0 < args.allocation <= args.burst <= 1:
-        raise ValueError("one pinned core per backend requires 0 < allocation <= burst <= 1")
+    if not 0 < args.allocation <= args.burst <= backend_cpu_quota(args):
+        raise ValueError("require 0 < allocation <= burst <= rounded 1/servers-per-core quota")
     if args.phase_seconds <= args.warmup_seconds or args.warmup_seconds < 0:
         raise ValueError("phase duration must exceed the non-negative warmup")
     if min(args.cost_mean, args.calibration_seconds, args.repeats, args.workers) <= 0 or args.cost_sd < 0:
@@ -386,10 +544,14 @@ def run(args, calibration=None):
         (1 - args.pool_size / args.servers) * args.r_probe - args.r_remove <= 0
     ):
         raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
-    topology = placement(args.servers)
+    topology = experiment_placement(args)
+    check_cpu_quota(args)
+    print("Warning: CPU affinity and quotas do not provide exclusive cores; unrelated "
+          "Linux processes and host activity may contend for these CPUs.", file=sys.stderr, flush=True)
     print(f"Layout: {args.servers} servers, {args.clients} clients, "
           f"{args.workers} workers/backend, pool={args.pool_size}, "
-          f"probes/query={args.r_probe:g}, removals/query={args.r_remove:g}", flush=True)
+          f"probes/query={args.r_probe:g}, removals/query={args.r_remove:g}, "
+          f"servers/core={args.servers_per_core}, client cores={args.client_cores}", flush=True)
     output = Path(args.out).resolve()
     output.mkdir(parents=True, exist_ok=False)
     manifest_path = output / "manifest.json"
@@ -403,8 +565,13 @@ def run(args, calibration=None):
         "topology": topology,
         "deadline_us": 5_000_000, "trials": [], "status": "calibrating",
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
-        "comparison": "scaled single-host experiment, not the paper's 100 independent machines",
+        "comparison": ("shared-core cgroup experiment, not independent machine isolation"
+                       if args.servers_per_core > 1 else
+                       "scaled single-host experiment, not the paper's 100 independent machines"),
         "stationary_capacity_in_allocations": expected_capacity(args) / args.allocation,
+        "backend_cpu_quota": backend_cpu_quota(args) if args.servers_per_core > 1 else None,
+        "cpu_quota_scope": ("whole backend process, including probes; per 100ms period"
+                            if args.servers_per_core > 1 else None),
     }
     write_manifest(manifest_path, manifest)
     try:
@@ -479,6 +646,16 @@ def options(argv=None):
     parser.add_argument("--figure", choices=("smoke", "6", "7"), default="smoke")
     parser.add_argument("--servers", type=automatic_count,
                         help="backend count or auto (default: available physical cores minus one)")
+    parser.add_argument("--servers-per-core", type=int, default=1,
+                        help="backends pinned to each core; >1 enforces whole-process cgroup quotas")
+    parser.add_argument("--auto-fit", action="store_true",
+                        help="fit requested servers into available cores after sizing client CPUs")
+    parser.add_argument("--server-cores", type=int,
+                        help="backend physical-core budget for --auto-fit (default: all remaining)")
+    parser.add_argument("--clients-per-cpu", type=int, default=50,
+                        help="logical clients per reserved logical CPU in --auto-fit (default: 50)")
+    parser.add_argument("--client-cores", type=int,
+                        help="physical cores reserved for clients (default: auto-fit demand, else 1)")
     parser.add_argument("--clients", type=automatic_count,
                         help="logical client count or auto (default: servers)")
     parser.add_argument("--client-processes", type=int,
@@ -490,8 +667,10 @@ def options(argv=None):
     parser.add_argument("--slow-multiplier", type=int, default=2)
     parser.add_argument("--retain-latency", action="store_true")
     parser.add_argument("--work-conserving", action="store_true")
-    parser.add_argument("--allocation", type=float, default=.25)
-    parser.add_argument("--burst", type=float, default=1)
+    parser.add_argument("--allocation", type=automatic_capacity,
+                        help="nominal backend CPU or auto (default: .25/servers-per-core)")
+    parser.add_argument("--burst", type=automatic_capacity,
+                        help="peak backend CPU or auto (default: 1/servers-per-core)")
     parser.add_argument("--cost-mean", type=float, default=2562.5)
     parser.add_argument("--cost-sd", type=float, default=2562.5)
     parser.add_argument("--antagonist-on-ms", type=int, default=26_400)

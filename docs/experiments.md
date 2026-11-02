@@ -69,6 +69,127 @@ automatically measures this fleet's nominal QPS and Linear alpha. These are
 scaled experiments, not a promise of numerical agreement with the paper.
 Historical results below retain their original ten-server layouts.
 
+### Shared cores with hard backend CPU quotas
+
+Use **`--auto-fit`** to automatically pack a requested fleet after reserving
+client CPUs. It is opt-in: the dedicated-core default is unchanged.
+`--clients-per-cpu 50` reserves one logical CPU per 50 logical clients, rounded
+up, and keeps those CPUs' entire physical cores separate from backends.
+`--server-cores B` optionally limits the backend physical-core budget;
+otherwise all remaining cores are available. The runner computes
+`K=ceil(servers/B)` and caps every backend at `1/K` CPU, rounded **down** to
+0.01 percentage-point precision for systemd. Thus 100 servers on eight cores
+use up to 13/core, each capped at 7.69%, never rounded above the target.
+A partially populated
+last core does not raise its servers' quotas. Impossible client reservations
+or explicit core budgets fail before launching processes; it never
+oversubscribes the requested core budget. The client ratio is a sizing
+heuristic, not a guarantee of adequate request-generation throughput.
+
+```sh
+# 100 servers on five backend physical cores: 20/core, each capped at 5%.
+# 100 logical clients reserve two logical CPUs, on separate physical core(s).
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --figure smoke --servers 100 --auto-fit --server-cores 5 \
+  --calibration-seconds 10 --phase-seconds 5 --warmup-seconds 1 \
+  --out results/auto-fit-100-new
+
+# Also accepted by regular Figure 6/7 runs and the two sweeps:
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/selection_rules.yaml \
+  --servers 100 --auto-fit --server-cores 5 --out results/auto-fit-figure7-new
+```
+
+The Figure 7 parameter sweep reserves client CPUs for its **largest** context
+(four times the starting clients), so all contexts retain identical backend
+packing, quotas and pinning. For example, 100 starting clients require eight
+logical client CPUs in that sweep. The antagonist-shape sweep does not vary
+client count and reserves only its starting demand.
+
+**Neither mode provides exclusive cores.** Quotas throttle these backends when
+their CPU-time budgets are exhausted, but do not prevent unrelated Linux
+processes from running on the same cores. WSL also shares the Windows host.
+Every run warns about this explicitly. Exclusive CPU partitions require
+separate administrator-managed host configuration; this runner never moves
+or changes unrelated processes.
+
+The opt-in `--servers-per-core K` packs consecutive groups of K backends onto
+the same logical CPU of each physical core. `--client-cores C` reserves C
+separate physical cores for clients. Automatic server count is
+`(available_physical_cores-C)*K`; explicit `--servers N` still checks that
+`ceil(N/K)+C` cores are available. Backend and client SMT siblings never overlap.
+
+When K > 1, every backend runs in its own transient **user systemd service**
+with cgroup v2 `CPUQuota=100/K%` and a requested 100 ms quota period. This caps
+all backend threads together, including network and probe handling, not just
+work threads. For K=10, `cpu.max` is `10000 100000`: up to 10 ms of CPU per
+100 ms period, not an instantaneous 10% limit or a guaranteed CPU reservation.
+Each group is pinned to one logical CPU; it does not gain a second execution
+lane from the core's SMT sibling. Ancestor quotas and other host activity may
+reduce capacity further.
+
+This requires a working user systemd manager with the CPU controller delegated.
+The runner probes quota support before creating the output directory and
+reads back the probe's actual `cpu.max`, then verifies each live backend's
+actual quota and affinity. Missing cgroup v2 CPU support, a missing user
+systemd manager or an unenforced quota is an error. Docker is not used or
+required by this mode. It never uses sudo,
+modifies global cgroup settings, or silently falls back to unbounded execution.
+Owned units have random `prequal-backend-*` names and are stopped on normal
+completion, exceptions and keyboard interruption. As with other process
+launchers, killing the Python runner with SIGKILL bypasses its cleanup.
+Each backend retains a `server-N.cgroup.json` with the cgroup path, actual
+`cpu.max`, affinity, process CPU usage and throttling counters. Backend CSV
+CPU plots still measure **work-thread CPU only**, not the whole-cgroup CPU.
+
+The three Figure 6/7 YAML profiles use `allocation: auto` and `burst: auto`:
+these resolve to one quarter of the rounded quota and the rounded quota
+respectively (`.25/K` and `1/K` when exactly representable). Numeric overrides are
+absolute CPU units and must fit the quota; they are not divided again.
+Shared-core defaults use one worker per backend and up to C client OS processes
+hosting N independent logical clients. This avoids launching N workers and N
+client processes per backend merely because the fleet is large. Explicit
+worker/client-process counts remain supported. Clients may use up to two SMT
+threads from each reserved client core.
+
+```sh
+# On this 11-core WSL topology: nine backend cores and two client cores.
+# A short real-process calibration plus WRR/Prequal smoke trial:
+MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 python -m experiments.run_experiment \
+  --figure smoke --servers 90 --servers-per-core 10 --client-cores 2 \
+  --calibration-seconds 10 --phase-seconds 5 --warmup-seconds 1 \
+  --out results/shared-core-smoke-new
+
+# The same packing works with the regular Figure 6/7 configs:
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/load_ramp.yaml \
+  --servers-per-core 10 --client-cores 2 --out results/shared-core-figure6-new
+MPLBACKEND=Agg python -m experiments.run_experiment \
+  --config experiments/configs/selection_rules.yaml \
+  --servers-per-core 10 --client-cores 2 --out results/shared-core-figure7-new
+MPLBACKEND=Agg python -m experiments.sweep_figure7 \
+  --servers-per-core 10 --client-cores 2 \
+  --out results/shared-core-sweep-new --budget-hours 6
+```
+
+The Figure 7 and antagonist-shape sweeps accept these options and retain them
+in checkpoint identity and calibration controls. They still vary worker counts
+explicitly during screening. This is a different capacity/isolation model
+from the dedicated-core experiments: kernel throttling can delay probes,
+and shared-core scheduling introduces correlated interference. Functional
+success does not establish agreement with the paper.
+
+The first actual WSL smoke trial is retained locally at
+`results/shared-core-smoke-90-20261102-021354`. All 90 services in calibration
+and measurement had verified `cpu.max=10000 100000` and the expected affinity;
+all services were removed afterward. Calibration observed 661 successful
+requests, including 348 RIF-1 samples, and estimated 622.88 nominal QPS.
+The continuous five-second WRR / five-second Prequal trial retained 3027
+requests: 2789 successes and 238 five-second deadline timeouts (234 WRR,
+four Prequal). Forty-six measurement backends experienced kernel CPU
+throttling. This is functional quota/pinning evidence, not a full Figure 6/7
+run or a performance claim; the phases are too short for that interpretation.
+
 ## Capacity and timings
 
 Work costs are CPU microseconds spent performing real hash computation, drawn

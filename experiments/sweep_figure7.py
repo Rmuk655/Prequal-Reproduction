@@ -70,7 +70,9 @@ def pool_options(servers):
 
 
 class Sweep:
-    def __init__(self, output, hours, resume=False, servers=None, config=None):
+    def __init__(self, output, hours, resume=False, servers=None, config=None,
+                 servers_per_core=None, client_cores=None, auto_fit=None,
+                 server_cores=None, clients_per_cpu=None, client_multiplier=4):
         self.output = Path(output).resolve()
         self.path = self.output / "sweep.json"
         commit = subprocess.check_output(
@@ -86,11 +88,38 @@ class Sweep:
                 raise ValueError("legacy sweep lacks layout settings; use a new output directory")
             if servers is None:
                 servers = self.state["base"]["servers"]
+            if auto_fit is None:
+                auto_fit = self.state["config_settings"].get("auto_fit", False)
+            if servers_per_core is None and not auto_fit:
+                servers_per_core = self.state["config_settings"].get("servers_per_core", 1)
+            if client_cores is None:
+                client_cores = self.state["config_settings"].get("client_cores", 1)
+            if server_cores is None:
+                server_cores = self.state["config_settings"].get("server_cores")
+            if clients_per_cpu is None:
+                clients_per_cpu = self.state["config_settings"].get("clients_per_cpu", 50)
         config = config or runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml"
         options = ["--config", str(config), "--out", "unused"]
         if servers is not None:
             options += ["--servers", str(servers)]
+        if servers_per_core is not None:
+            options += ["--servers-per-core", str(servers_per_core)]
+        if client_cores is not None:
+            options += ["--client-cores", str(client_cores)]
+        if auto_fit:
+            options += ["--auto-fit"]
+        if server_cores is not None:
+            options += ["--server-cores", str(server_cores)]
+        if clients_per_cpu is not None:
+            options += ["--clients-per-cpu", str(clients_per_cpu)]
         defaults = runner.options(options)
+        if defaults.auto_fit:
+            sized = runner.options([
+                *options, "--servers", str(defaults.servers),
+                "--clients", str(defaults.clients * client_multiplier),
+            ])
+            sized.clients = defaults.clients
+            defaults = sized
         if defaults.figure != "7":
             raise ValueError("Figure 7 sweep requires a Figure 7 config")
         settings = {key: str(value) if isinstance(value, Path) else value
@@ -99,7 +128,12 @@ class Sweep:
         self.base.update(q_rif=.75, linear_lambda=.5)
         if not valid_pool(self.base):
             raise ValueError("initial pool/rate settings are invalid for the configured fleet")
-        topology = runner.placement(defaults.servers)
+        if not 0 < defaults.allocation <= defaults.burst <= runner.backend_cpu_quota(defaults):
+            raise ValueError("require 0 < allocation <= burst <= rounded 1/servers-per-core quota")
+        topology = runner.experiment_placement(defaults)
+        runner.check_cpu_quota(defaults)
+        print("Warning: sweep CPU pinning and quotas do not provide exclusive cores.",
+              file=sys.stderr, flush=True)
         pinning = {key: topology[key] for key in ("server_cpus", "client_cpus")}
         self.pools = pool_options(defaults.servers)
         if resume:
@@ -160,7 +194,9 @@ class Sweep:
         try:
             # Reuse only calibrations with identical hardware/workload controls.
             names = ["servers", "clients", "workers", "allocation", "burst",
-                     "cost_mean", "cost_sd", "calibration_load", "history_ms"]
+                     "cost_mean", "cost_sd", "calibration_load", "history_ms",
+                     "servers_per_core", "client_cores", "client_processes",
+                     "client_logical_cpus"]
             controls = {name: getattr(args, name) for name in names}
             calibration_key = identity(controls)
             calibration = self.state["calibrations"].get(calibration_key)
@@ -173,7 +209,7 @@ class Sweep:
                     attempt += 1
                 root = root / str(attempt)
                 root.mkdir()
-                calibration = runner.calibrate(args, root, runner.placement(args.servers))
+                calibration = runner.calibrate(args, root, runner.experiment_placement(args))
                 calibration["source_path"] = str(root)
                 self.state["calibrations"][calibration_key] = calibration
                 self.save()
@@ -199,7 +235,7 @@ class Sweep:
             record["client_cpu_seconds"] = trial["client_cpu_seconds"]
             record["client_wall_seconds"] = trial["client_wall_seconds"]
             probes = 0
-            for index in range(args.clients):
+            for index in range(args.client_processes or args.clients):
                 text = (directory / f"{policy}-{load * 100:g}-r0" / f"client-{index}.log").read_text()
                 match = re.search(r"^probes\s+sent=(\d+)", text, re.MULTILINE)
                 if match is None:
@@ -365,10 +401,20 @@ def main(argv=None):
                         help="backend count (default: config, otherwise physical cores minus one)")
     parser.add_argument("--config", type=Path,
                         help="starting profile (default: selection_rules_calibrated.yaml)")
+    parser.add_argument("--servers-per-core", type=int,
+                        help="backends per core; >1 requires user systemd CPU quotas")
+    parser.add_argument("--client-cores", type=int, help="physical cores reserved for clients")
+    parser.add_argument("--auto-fit", action="store_true", default=None,
+                        help="fit requested servers after reserving client CPUs")
+    parser.add_argument("--server-cores", type=int, help="backend core budget for --auto-fit")
+    parser.add_argument("--clients-per-cpu", type=int,
+                        help="logical clients per client CPU in --auto-fit (default: 50)")
     args = parser.parse_args(argv)
     if not math.isfinite(args.budget_hours) or not 0 < args.budget_hours <= 6:
         parser.error("budget-hours must be in (0,6]")
-    sweep = Sweep(args.out, args.budget_hours, args.resume, args.servers, args.config)
+    sweep = Sweep(args.out, args.budget_hours, args.resume, args.servers, args.config,
+                  args.servers_per_core, args.client_cores, args.auto_fit,
+                  args.server_cores, args.clients_per_cpu)
     try:
         if not sweep.state["selected"]:
             try:
