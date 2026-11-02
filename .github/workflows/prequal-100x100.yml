@@ -1,0 +1,102 @@
+name: Prequal 100x100 experiment
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/prequal-100x100.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prequal-100x100-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  experiment:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install build and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake g++ make python3 python3-pip python3-venv util-linux
+          python3 -m venv .venv
+          . .venv/bin/activate
+          python -m pip install --upgrade pip
+          python -m pip install -r experiments/requirements.txt
+
+      - name: Detect available physical cores and choose safe fleet size
+        shell: bash
+        run: |
+          python3 - <<'PY' >> "$GITHUB_ENV"
+          import os
+          from pathlib import Path
+          cpus = os.sched_getaffinity(0)
+          cores = set()
+          for cpu in cpus:
+              topo = Path(f"/sys/devices/system/cpu/cpu{cpu}/topology")
+              try:
+                  cores.add((int((topo / "physical_package_id").read_text()),
+                             int((topo / "core_id").read_text())))
+              except OSError:
+                  pass
+          count = len(cores)
+          if count < 3:
+              raise SystemExit(f"Need at least 3 available physical cores; runner exposes {count}")
+          servers = min(100, count - 1)
+          pool = 6 if servers >= 19 else 2
+          print(f"PHYSICAL_CORES={count}")
+          print(f"SERVERS={servers}")
+          print(f"POOL_SIZE={pool}")
+          print(f"FULL_100_SERVER_LAYOUT={'true' if servers == 100 else 'false'}")
+          PY
+          echo "Detected ${PHYSICAL_CORES} physical cores; running ${SERVERS} backend processes and 100 client processes."
+
+      - name: Configure and build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
+          cmake --build build --parallel 2
+
+      - name: Run C++ and backend integration tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Figure 6 load ramps (100 clients; largest safe backend fleet)
+        run: |
+          .venv/bin/python experiments/run_experiment.py \
+            --figure 6 --servers "$SERVERS" --clients 100 --workers 4 \
+            --allocation 0.019225 --burst 0.0769 \
+            --pool-size "$POOL_SIZE" --r-probe 3 --r-remove 1 \
+            --seed 201 --out "results/gha-${GITHUB_RUN_ID}-figure6"
+
+      - name: Figure 7 selection trials (100 clients; largest safe backend fleet)
+        run: |
+          .venv/bin/python experiments/run_experiment.py \
+            --figure 7 --servers "$SERVERS" --clients 100 --workers 4 \
+            --allocation 0.019225 --burst 0.0769 \
+            --antagonist-on-ms 2000 --antagonist-off-ms 8000 \
+            --antagonist-multiplier 8 --history-ms 300 \
+            --phase-seconds 35 --warmup-seconds 5 \
+            --calibration-seconds 20 --calibration-load 0.05 \
+            --pool-size "$POOL_SIZE" --q-rif 0.50 --linear-lambda 0.10 \
+            --repeats 3 --repeat-seeds 201 202 203 --seed 101 \
+            --loads 0.7 0.9 \
+            --policies random round_robin wrr least_loaded ll_po2c yarp_po2c linear c3 prequal \
+            --out "results/gha-${GITHUB_RUN_ID}-figure7"
+
+      - name: Upload experiment logs and results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: prequal-100x100-run-${{ github.run_id }}
+          path: |
+            results/gha-${{ github.run_id }}-figure6
+            results/gha-${{ github.run_id }}-figure7
+            build/Testing/Temporary/LastTest.log
+          if-no-files-found: warn
+          retention-days: 30
