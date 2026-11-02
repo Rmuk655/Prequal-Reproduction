@@ -56,7 +56,10 @@ jobs:
               raise SystemExit("Runner exposes no usable physical CPU")
           print(f"PHYSICAL_CORES={count}")
           print(f"SERVERS={servers}")
+          r_probe = 3.0
+          r_remove = min(1.0, 0.5 * (1.0 - pool / servers) * r_probe)
           print(f"POOL_SIZE={pool}")
+          print(f"R_REMOVE={r_remove:.6f}")
           print(f"FULL_100_SERVER_LAYOUT={'true' if servers == 100 else 'false'}")
           PY
           echo "Detected ${PHYSICAL_CORES} physical cores; running ${SERVERS} backend processes and 100 client processes."
