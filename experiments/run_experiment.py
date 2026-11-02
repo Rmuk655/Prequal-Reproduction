@@ -189,8 +189,18 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         if child.returncode != 0:
             raise RuntimeError(f"client {i} failed: inspect {directory}/client-{i}.log")
         path = directory / f"client-{i}.csv"
-        if not path.exists() or path.stat().st_size == 0:
-            raise RuntimeError(f"client {i} produced no records")
+        if not path.exists():
+            raise RuntimeError(f"client {i} did not create its metrics file")
+
+    # Independent Poisson client streams can legitimately produce zero
+    # arrivals during a finite trial. Empty per-client CSVs are therefore
+    # valid; the aggregate experiment still needs usable client telemetry.
+    nonempty_streams = sum(
+        1 for i in range(args.clients)
+        if (directory / f"client-{i}.csv").stat().st_size > 0
+    )
+    if nonempty_streams == 0:
+        raise RuntimeError("all client generators produced empty metrics files")
     return start_us, commands
 
 
