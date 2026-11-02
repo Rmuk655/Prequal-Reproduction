@@ -1,4 +1,4 @@
-name: Prequal 100x100 experiment
+name: Prequal reproduction (hosted-runner fallback)
 
 on:
   push:
@@ -62,7 +62,10 @@ jobs:
           print(f"R_REMOVE={r_remove:.6f}")
           print(f"FULL_100_SERVER_LAYOUT={'true' if servers == 100 else 'false'}")
           PY
-          echo "Detected ${PHYSICAL_CORES} physical cores; running ${SERVERS} backend processes and 100 client processes."
+          echo "Detected ${PHYSICAL_CORES} physical cores; running ${SERVERS} backend processes and 100 independent client-generator processes."
+          if [ "$SERVERS" -lt 100 ]; then
+            echo "This hosted-runner execution is a scaled functional/load test, not a 100x100 performance reproduction."
+          fi
 
       - name: Configure and build
         run: |
@@ -75,13 +78,13 @@ jobs:
       - name: Report execution topology
         run: |
           echo "Backend processes: $SERVERS"
-          echo "Logical client processes: 100"
+          echo "Independent client-generator processes: 100"
           echo "Physical cores visible: $PHYSICAL_CORES"
           if [ "$SERVERS" -lt 100 ]; then
             echo "::warning::Shared-core fallback: this is a functional/load test, not the 11-core WSL performance layout."
           fi
 
-      - name: Figure 6 load ramps (100 clients; largest safe backend fleet)
+      - name: Figure 6 load ramps (100 client-generator streams; largest safe backend fleet)
         run: |
           .venv/bin/python experiments/run_experiment.py \
             --figure 6 --servers "$SERVERS" --clients 100 --workers 4 --allow-shared-cores \
@@ -89,7 +92,7 @@ jobs:
             --pool-size "$POOL_SIZE" --r-probe 3 --r-remove "$R_REMOVE" \
             --seed 201 --out "results/gha-${GITHUB_RUN_ID}-figure6"
 
-      - name: Figure 7 selection trials (100 clients; largest safe backend fleet)
+      - name: Figure 7 selection trials (100 client-generator streams; largest safe backend fleet)
         run: |
           .venv/bin/python experiments/run_experiment.py \
             --figure 7 --servers "$SERVERS" --clients 100 --workers 4 --allow-shared-cores \
