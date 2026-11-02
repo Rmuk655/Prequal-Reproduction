@@ -9,8 +9,8 @@
 namespace lb {
   namespace {
     bool exchange(transport::Connection& conn, const wire::Frame& request,
-                  wire::Frame& response, bool telemetry) {
-      auto end = clock_utils::now() + std::chrono::milliseconds(50);
+                  wire::Frame& response, bool telemetry, int timeout_ms) {
+      auto end = clock_utils::now() + std::chrono::milliseconds(timeout_ms);
       auto wait = [&](short events) {
         int ms = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(
             end - clock_utils::now()).count());
@@ -58,9 +58,12 @@ namespace lb {
 
   PolicyPoller::PolicyPoller(const std::vector<ServerInfo>& servers,
                            std::shared_ptr<transport::Transport> transport,
-                           bool telemetry, Callback callback)
+                           bool telemetry, Callback callback, int timeout_ms)
       : servers_(servers), transport_(std::move(transport)), telemetry_(telemetry),
-        callback_(std::move(callback)) {}
+        callback_(std::move(callback)), timeout_ms_(timeout_ms) {
+    if (timeout_ms_ <= 0 || timeout_ms_ > 86400000)
+      throw std::invalid_argument("poll timeout must be in 1..86400000 ms");
+  }
   PolicyPoller::~PolicyPoller() { stop(); }
   void PolicyPoller::start() {
     if (!stopping_.exchange(false)) return;
@@ -76,6 +79,18 @@ namespace lb {
   }
   ProbeStats PolicyPoller::stats() const {
     return {sent_.load(), received_.load(), failed_.load()};
+  }
+  double PolicyPoller::matched_interval_ms(size_t servers, double qps, double probes_per_query,
+                                           clock_utils::Duration idle_interval) {
+    if (!std::isfinite(qps) || qps < 0)
+      throw std::runtime_error("client QPS must be finite and nonnegative");
+    double reports = probes_per_query * qps;
+    const double idle = std::chrono::duration<double>(idle_interval).count();
+    if (idle > 0) {
+      const double x = qps * idle;
+      reports += qps > 0 ? qps * std::exp(-x) / -std::expm1(-x) : 1 / idle;
+    }
+    return reports > 0 ? 1000 * servers / reports : 0;
   }
   void PolicyPoller::set_interval(double milliseconds) {
     if (!std::isfinite(milliseconds) || milliseconds < 0 || milliseconds > 86'400'000)
@@ -104,7 +119,7 @@ namespace lb {
         auto& conn = connections[i];
         if (!conn) {
           callback_(static_cast<int>(i), nullptr, clock_utils::now()); // reset on reconnect
-          if (transport_) conn = transport_->connect_timeout(servers_[i].endpoint, 50);
+          if (transport_) conn = transport_->connect_timeout(servers_[i].endpoint, timeout_ms_);
           if (conn) {
             int flags = fcntl(conn->fd(), F_GETFL, 0);
             if (flags < 0 || fcntl(conn->fd(), F_SETFL, flags | O_NONBLOCK) < 0) conn.reset();
@@ -115,7 +130,7 @@ namespace lb {
         auto request = telemetry_ ? wire::make_telemetry(++id) : wire::make_probe(++id);
         wire::Frame response;
         const auto began = clock_utils::now();
-        if (!exchange(*conn, request, response, telemetry_)) {
+        if (!exchange(*conn, request, response, telemetry_, timeout_ms_)) {
           ++failed_;
           conn.reset();
           callback_(static_cast<int>(i), nullptr, began);

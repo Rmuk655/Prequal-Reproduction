@@ -1,5 +1,7 @@
 # Dedicated full-core queueing workload; not a retuning of accepted paper figures.
 figure: "7"
+# Historical fixed-wall-clock cache study, not a time-scaled paper profile.
+time_scale: "1"
 label: "Stale server-RIF cache sensitivity; 85% of calibrated nominal work capacity"
 servers: 10
 clients: 10

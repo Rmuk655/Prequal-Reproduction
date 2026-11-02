@@ -10,10 +10,21 @@ namespace lb {
 
   WrrPolicy::WrrPolicy(const PolicyDeps& deps, clock_utils::Duration interval)
       : servers_(deps.servers), state_(deps.state), dynamic_(deps.wrr_dynamic),
-        weight_mode_(deps.wrr_weight_mode), interval_(interval),
+        weight_mode_(deps.wrr_weight_mode),
+        interval_(std::chrono::duration_cast<clock_utils::Duration>(interval * deps.control_time_scale)),
+        report_ms_(deps.wrr_report_ms),
+        probes_per_query_(std::min(deps.probe.r_probe, double(deps.servers->size()))),
+        control_time_scale_(deps.control_time_scale),
+        idle_interval_(deps.probe.idle_probe_interval),
         last_recompute_(clock_utils::now()) {
     if (weight_mode_ != "cpu" && weight_mode_ != "latency")
       throw std::invalid_argument("wrr_weight_mode must be cpu or latency");
+    if (!std::isfinite(deps.wrr_report_ms) || deps.wrr_report_ms < 0 ||
+        deps.wrr_report_ms > 86'400'000)
+      throw std::invalid_argument("wrr_report_ms must be in [0, 86400000]");
+    telemetry_max_age_ = std::chrono::duration_cast<clock_utils::Duration>(
+        std::chrono::duration<double, std::milli>(
+            std::max(2000. * control_time_scale_, 3 * deps.wrr_report_ms)));
     for (const auto& s : *servers_) static_weights_.push_back(std::max(s.weight, kMinWeight));
     weights_ = static_weights_;
     current_.assign(servers_->size(), 0.0);
@@ -30,12 +41,26 @@ namespace lb {
             wire::TelemetryResp sample;
             if (wire::decode_payload(frame->payload, sample)) on_telemetry(server, sample);
           }
-        });
+        }, static_cast<int>(std::ceil(50 * control_time_scale_)));
+    if (report_ms_ > 0) poller_->set_interval(report_ms_);
+    else on_rate(0);
   }
   WrrPolicy::~WrrPolicy() { stop(); }
   void WrrPolicy::start() { if (dynamic_ && weight_mode_ == "cpu") poller_->start(); }
   void WrrPolicy::stop() { poller_->stop(); }
   ProbeStats WrrPolicy::telemetry_stats() const { return poller_->stats(); }
+  void WrrPolicy::on_rate(double qps) {
+    if (report_ms_ != 0) return;
+    const double interval = PolicyPoller::matched_interval_ms(
+        servers_->size(), qps, probes_per_query_, idle_interval_);
+    {
+      std::lock_guard<std::mutex> lk(mu_);
+      telemetry_max_age_ = std::chrono::duration_cast<clock_utils::Duration>(
+          std::chrono::duration<double, std::milli>(
+              std::max(2000. * control_time_scale_, 3 * interval)));
+    }
+    poller_->set_interval(interval);
+  }
 
   void WrrPolicy::on_telemetry(int server, const wire::TelemetryResp& value,
                               clock_utils::TimePoint now) {
@@ -78,9 +103,9 @@ namespace lb {
       return;
     }
     double raw_sum = 0, static_sum = 0;
-    auto valid = [now](const Sample& s) {
+    auto valid = [this, now](const Sample& s) {
       return s.valid_weight &&
-             now - s.received <= std::chrono::seconds(2);
+             now - s.received <= telemetry_max_age_;
     };
     for (size_t i = 0; i < samples_.size(); ++i) {
       if (!valid(samples_[i])) continue;

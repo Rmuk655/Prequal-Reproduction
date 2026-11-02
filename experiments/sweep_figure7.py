@@ -20,7 +20,9 @@ LOCAL = ["least_loaded", "ll_po2c", "yarp_po2c"]
 KEYS = [
     "servers", "clients", "workers", "pool_size", "r_probe", "r_remove", "q_rif", "linear_lambda",
     "antagonist_multiplier", "antagonist_on_ms", "antagonist_off_ms", "probe_max_age_ms",
-    "antagonist_pattern", "yarp_poll_ms",
+    "antagonist_pattern", "yarp_poll_ms", "wrr_report_ms",
+    "time_scale", "paper_nominal_qps", "paper_servers", "request_timeout_ms",
+    "probe_timeout_ms", "idle_probe_ms",
 ]
 POOL_SETTINGS = [(.2, 1, .25), (.2, 2, 1), (.4, 2, 1), (.6, 2, .25), (.4, 3, 1),
                  (.6, 3, 1), (.8, 3, .25), (.6, 6, 1), (.8, 6, 1)]

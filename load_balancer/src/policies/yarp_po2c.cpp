@@ -14,7 +14,9 @@ namespace lb {
         rng_(derive_seed(deps.seed, seed_stream::kPolicy)), samples_(deps.servers->size()),
         poll_ms_(deps.yarp_poll_ms),
         probes_per_query_(std::min(deps.probe.r_probe, double(deps.servers->size()))),
-        idle_seconds_(std::chrono::duration<double>(deps.probe.idle_probe_interval).count()) {
+        idle_seconds_(std::chrono::duration<double>(deps.probe.idle_probe_interval).count()),
+        max_cache_age_(std::chrono::duration_cast<clock_utils::Duration>(
+            std::chrono::duration<double>(2 * deps.control_time_scale))) {
     if (candidates_ == 0) throw std::invalid_argument("YARP candidate count must be positive");
     poller_ = std::make_unique<PolicyPoller>(*servers_, deps.transport, false,
         [this](int server, const wire::Frame* frame, clock_utils::TimePoint began) {
@@ -23,7 +25,7 @@ namespace lb {
           wire::ProbeResp response;
           if (wire::decode_payload(frame->payload, response))
             on_probe(server, response.rif, clock_utils::now(), began);
-        });
+        }, static_cast<int>(std::ceil(50 * deps.control_time_scale)));
     if (poll_ms_ != 0) poller_->set_interval(poll_ms_);
     else on_rate(0);
   }
@@ -37,16 +39,10 @@ namespace lb {
     if (!std::isfinite(qps) || qps < 0)
       throw std::runtime_error("YARP client QPS must be finite and nonnegative");
     if (poll_ms_ != 0) return;
-    double probes = probes_per_query_ * qps;
-    if (idle_seconds_ > 0) {
-      // For Poisson arrivals, a gap permits one idle probe per full idle
-      // interval. The expected extra rate is qps/(exp(qps*idle)-1).
-      double x = qps * idle_seconds_;
-      probes += qps > 0 ? qps * std::exp(-x) / -std::expm1(-x) : 1 / idle_seconds_;
-    }
-    // One polling round asks every server. Client QPS already includes the
-    // division by client count, so N/probes seconds gives equal total traffic.
-    poller_->set_interval(probes > 0 ? 1000 * servers_->size() / probes : 0);
+    poller_->set_interval(PolicyPoller::matched_interval_ms(
+        servers_->size(), qps, probes_per_query_,
+        std::chrono::duration_cast<clock_utils::Duration>(
+            std::chrono::duration<double>(idle_seconds_))));
   }
 
   void YarpPo2cPolicy::on_probe(int server, uint32_t rif, clock_utils::TimePoint now,
@@ -105,7 +101,8 @@ namespace lb {
       const int server = healthy[index];
       const auto& sample = samples_[server];
       const auto sample_age = age(server);
-      unavailable |= !sample.valid || sample_age > 2'000'000;
+      unavailable |= !sample.valid || sample_age >
+          std::chrono::duration_cast<std::chrono::microseconds>(max_cache_age_).count();
       if (info) {
         info->candidates.push_back(server);
         info->counts.push_back(state_->rif(server));

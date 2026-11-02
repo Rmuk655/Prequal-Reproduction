@@ -84,6 +84,7 @@ def summarize_trial(trial, deadline_us):
         ]
         result.append({
             "policy": phase["policy"], "load": phase["load"], "repeat": trial["repeat"],
+            "seed": trial.get("seed"),
             "start_s": start, "end_s": end,
             **aggregate(selected, end - start, deadline_us),
         })
@@ -141,14 +142,14 @@ def save_plot(figure, output, name):
     path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
 
 
-def plot_figure6(manifest, output):
+def plot_figure6(manifest, output, trial_index=0, plot_name="figure6"):
     import matplotlib.pyplot as plt
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
     fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
     fig.subplots_adjust(left=.14, right=.88, top=.85, bottom=.11, hspace=.65)
-    trial = manifest["trials"][0]
+    trial = manifest["trials"][trial_index]
     records = read_requests(trial["path"])
     bins = {}
     for r in records:
@@ -162,9 +163,10 @@ def plot_figure6(manifest, output):
         axes[0].plot(times, [p[name + "_us"] for p in points],
                      label=label, color=color, linewidth=.8)
     minimum = min(p["p50_us"] for p in points)
-    axes[0].set(yscale="log", ylim=(max(1, minimum * .8), 5_500_000), ylabel="Latency (us)")
+    axes[0].set(yscale="log", ylim=(max(1, minimum * .8), manifest["deadline_us"] * 1.1),
+                ylabel="Latency (us)")
     axes[0].yaxis.set_major_locator(FixedLocator(
-        [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1e6, 2e6, 5e6]
+        [scale * 10 ** exponent for exponent in range(3, 12) for scale in (1, 2, 5)]
     ))
     axes[0].yaxis.set_major_formatter(FuncFormatter(
         lambda value, _: f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1000:g}k"
@@ -198,7 +200,7 @@ def plot_figure6(manifest, output):
     colorbar = fig.add_axes([bounds.x1 + .015, bounds.y0, .018, bounds.height])
     fig.colorbar(heatmap[3], cax=colorbar,
                  label=f"Backend windows / bin ({window_s:g} s x 5% allocation)")
-    with (output / "figure6-cpu-windows.csv").open("w") as stream:
+    with (output / f"{plot_name}-cpu-windows.csv").open("w") as stream:
         writer = csv.writer(stream)
         writer.writerow(["window_center_s", "cpu_percent_of_allocation"])
         writer.writerows(samples)
@@ -233,16 +235,20 @@ def plot_figure6(manifest, output):
         axes[0].text((above + duration) / 2, 1.32, "Above Allocation", ha="center",
                      transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
     title = "Scaled real-process measurements (gray: WRR; white: Prequal)"
+    if "seed" in trial:
+        title += f'; seed {trial["seed"]}'
     if shared:
         title += (f'\nPer backend: allocation {100 * settings["allocation"]:g}% of one core; '
                   f'whole-process cap {100 * manifest["backend_cpu_quota"]:g}%')
+    if "timing" in manifest:
+        title += f'\nTime-scaled variant: {manifest["timing"]["factor"]:.3g}x; actual wall-clock latency'
     fig.suptitle(title, fontsize=10)
     fig.text(.51, .02, "Elapsed time (mm:ss)", ha="center", fontsize=9)
-    save_plot(fig, output, "figure6")
+    save_plot(fig, output, plot_name)
     plt.close(fig)
 
 
-def plot_figure7(summary, output, label=""):
+def plot_figure7(summary, output, label="", display_scale=1):
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
@@ -252,6 +258,7 @@ def plot_figure7(summary, output, label=""):
               "YARP-Po2C", "Linear", "C3", "Prequal"]
     colors = ["#990000", "#995000", "#ccaa00", "#339900", "#3366cc",
               "#880088", "#666699", "#338888", "#888888"]
+    limit = 1250 * display_scale
     fig, ax = plt.subplots(figsize=(7, 9))
     fig.subplots_adjust(left=.16, right=.83, top=.89, bottom=.19)
     for group, load in enumerate((.7, .9)):
@@ -264,19 +271,21 @@ def plot_figure7(summary, output, label=""):
             p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1000
             y = group * 10 + i
             light = tuple(.75 + .25 * component for component in to_rgb(color))
-            ax.barh(y, min(p99, 1250), color=light, height=1, zorder=2)
-            ax.barh(y, min(p90, 1250), color=color, height=1, zorder=3)
+            ax.barh(y, min(p99, limit), color=light, height=1, zorder=2)
+            ax.barh(y, min(p90, limit), color=color, height=1, zorder=3)
             for name, value in (("p90", p90), ("p99", p99)):
                 text = f"{value:.0f}"
                 if any(r[name + "_timeout"] for r in rows):
                     text = "TO"
                 elif any(r[name + "_censored"] for r in rows):
                     text = "ERR"
-                inside = name == "p90" and value >= 60
-                x = min(value, 1250) - 12 if inside else min(value, 1250) + 10
+                inside = name == "p90" and value >= 60 * display_scale
+                x = (min(value, limit) - 12 * display_scale if inside
+                     else min(value, limit) + 10 * display_scale)
                 ax.text(x, y, text, va="center", ha="right" if inside else "left",
                         color="white" if inside else "black", fontsize=9, fontweight="bold")
-    ax.set(xlim=(0, 1250), ylim=(18.8, -.8), xticks=range(200, 1250, 200),
+    ax.set(xlim=(0, limit), ylim=(18.8, -.8),
+           xticks=[value * display_scale for value in range(200, 1250, 200)],
            yticks=(4, 14), yticklabels=("70%", "90%"),
            xlabel="Latency (ms)", ylabel="Load (% of allocation)")
     ax.xaxis.set_label_position("top")
@@ -289,7 +298,7 @@ def plot_figure7(summary, output, label=""):
               columnspacing=.8, handlelength=1.5, fontsize=10)
     fig.suptitle(label or "Scaled real-process measurements", fontsize=10)
     fig.text(.5, .025, "Dark: p90; light: p99. Mean per-repeat percentiles.\n"
-             "Bars truncate at 1250 ms; TO/ERR marks a censored repeat.",
+             f"Bars truncate at {limit:g} ms; TO/ERR marks a censored repeat.",
              ha="center", fontsize=9)
     save_plot(fig, output, "figure7")
     plt.close(fig)
@@ -315,8 +324,15 @@ def analyze(manifest_path, plots=True, output=None):
         return summary
     if manifest["figure"] == "6":
         plot_figure6(manifest, output)
+        if len(manifest["trials"]) > 1:
+            for index, trial in enumerate(manifest["trials"]):
+                plot_figure6(manifest, output, index, f'figure6-seed{trial["seed"]}')
     else:
-        plot_figure7(summary, output, manifest["settings"].get("label", ""))
+        factor = manifest.get("timing", {}).get("factor", 1)
+        label = manifest["settings"].get("label", "")
+        if "timing" in manifest:
+            label = (label + f"\nTime-scaled variant: {factor:.3g}x; actual wall-clock latency").strip()
+        plot_figure7(summary, output, label, factor)
     return summary
 
 

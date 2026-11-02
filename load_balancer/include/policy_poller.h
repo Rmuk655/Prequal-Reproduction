@@ -20,12 +20,14 @@ namespace lb {
     using Callback = std::function<void(int, const wire::Frame*, clock_utils::TimePoint)>;
     PolicyPoller(const std::vector<ServerInfo>& servers,
                  std::shared_ptr<transport::Transport> transport,
-                 bool telemetry, Callback callback);
+                 bool telemetry, Callback callback, int timeout_ms = 50);
     ~PolicyPoller();
     void start();
     void stop();
     ProbeStats stats() const;
     void set_interval(double milliseconds);
+    static double matched_interval_ms(size_t servers, double qps, double probes_per_query,
+                                      clock_utils::Duration idle_interval);
 
    private:
     void run();
@@ -33,6 +35,7 @@ namespace lb {
     std::shared_ptr<transport::Transport> transport_;
     bool telemetry_;
     Callback callback_;
+    int timeout_ms_;
     std::atomic<bool> stopping_{true};
     std::atomic<uint64_t> sent_{0}, received_{0}, failed_{0};
     std::thread thread_;

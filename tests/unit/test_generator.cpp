@@ -164,6 +164,9 @@ TEST(write_csv_format) {
     recs[i].selection.pool.selected_latency_stale = true;
     recs[i].selection.pool.latency_rif_fallback = false;
     recs[i].selection.pool.selected_probe_age_us = 10000;
+    recs[i].selection.pool.selected_probe_uses = 1;
+    recs[i].selection.pool.selected_probe_budget = 2;
+    recs[i].selection.pool.expired_total = 7;
     recs[i].selection.cache_rifs = {3, 1};
     recs[i].selection.cache_age_us = {1000, 2000};
     recs[i].selection.cache_age_upper_us = {1100, 2100};
@@ -186,11 +189,12 @@ TEST(write_csv_format) {
                                "selected_latency_us,selected_latency_stale,latency_rif_fallback,"
                                "selected_probe_age_us,candidate_cache_rifs,candidate_cache_age_us,"
                                "candidate_cache_age_upper_us,selected_cache_rif,selected_cache_age_us,"
-                               "selected_cache_age_upper_us,cache_fallback"));
+                               "selected_cache_age_upper_us,cache_fallback,"
+                               "selected_probe_uses,selected_probe_budget,pool_expired_total"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
   CHECK(lines[3].find(",1.5,2,") != std::string::npos);
   CHECK(lines[3].find(",300.0,1,0,10000") != std::string::npos);
-  CHECK(lines[3].find(",3;1,1000;2000,1100;2100,1,2000,2100,0") != std::string::npos);
+  CHECK(lines[3].find(",3;1,1000;2000,1100;2100,1,2000,2100,0,1,2,7") != std::string::npos);
 
   CHECK(!wg::write_csv("/nonexistent/dir/out.csv", recs));
 }

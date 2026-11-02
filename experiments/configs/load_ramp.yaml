@@ -1,4 +1,5 @@
 figure: "6"
+time_scale: auto
 # Reserve one available physical core for clients; derive the rest from servers.
 servers: auto
 clients: auto

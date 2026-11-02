@@ -51,6 +51,8 @@ namespace lb {
     double r_probe = 3.0;
     clock_utils::Duration probe_timeout = std::chrono::milliseconds(50);
     clock_utils::Duration idle_probe_interval = std::chrono::milliseconds(100);
+    clock_utils::Duration min_backoff = std::chrono::milliseconds(10);
+    clock_utils::Duration max_backoff = std::chrono::seconds(1);
     uint64_t seed = 1;
   };
 

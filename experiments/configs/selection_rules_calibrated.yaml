@@ -1,6 +1,7 @@
 # Calibrated Figure 7 settings, with a topology-sized layout.
 # This is a calibrated comparison, not the paper's literal parameter set.
 figure: "7"
+time_scale: auto
 label: "Archived calibration: Q_RIF=0.50, Linear lambda=0.10, 8x antagonist"
 servers: auto
 clients: auto
@@ -11,7 +12,7 @@ cost_mean: 2562.5
 cost_sd: 2562.5
 antagonist_on_ms: 2000
 antagonist_off_ms: 8000
-# Unlike the protected-floor profile, ON capacity is 1/8 core, below allocation.
+# ON capacity is 1/8 of the resolved backend burst, below allocation.
 antagonist_multiplier: 8
 history_ms: 300
 phase_seconds: 35

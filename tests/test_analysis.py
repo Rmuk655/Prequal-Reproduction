@@ -43,6 +43,13 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("TO", [text.get_text() for text in ax.texts])
         self.assertTrue(all(bar.get_width() <= 1250 for bar in ax.patches))
         plt.close(figure)
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(plt, "close"):
+                analysis.plot_figure7(rows, Path(directory), display_scale=8)
+                scaled = plt.gcf()
+        self.assertEqual(scaled.axes[0].get_xlim(), (0, 10000))
+        self.assertIn("2000", [text.get_text() for text in scaled.axes[0].texts])
+        plt.close(scaled)
 
     def test_timeouts_are_not_removed_from_tail(self):
         rows = [{"status": "0", "latency_us": "100"}] * 98 + [
@@ -129,7 +136,7 @@ class AnalysisTests(unittest.TestCase):
             {"start_s": 0, "end_s": 5, "policy": "wrr", "load": .25},
             {"start_s": 5, "end_s": 10, "policy": "prequal", "load": .25},
         ]}
-        manifest = {"trials": [trial], "deadline_us": 5000000,
+        manifest = {"trials": [trial], "deadline_us": 40000000, "timing": {"factor": 8},
                     "settings": {"allocation": .019225, "servers_per_core": 13},
                     "backend_cpu_quota": .0769}
         records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"}]
@@ -144,6 +151,8 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(figure.axes[2].get_ylim(), (0, 400))
         self.assertIn("1.9225% of one core", figure._suptitle.get_text())
         self.assertIn("5 s", figure.axes[3].get_ylabel())
+        self.assertEqual(figure.axes[0].get_ylim()[1], 44000000)
+        self.assertIn("8x", figure._suptitle.get_text())
         plt.close(figure)
 
 

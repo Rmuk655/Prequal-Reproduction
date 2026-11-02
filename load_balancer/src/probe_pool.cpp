@@ -44,6 +44,7 @@ namespace lb {
     auto it = std::remove_if(entries_.begin(), entries_.end(), stale);
     size_t removed = static_cast<size_t>(entries_.end() - it);
     entries_.erase(it, entries_.end());
+    expired_total_ += removed;
     return removed;
   }
 
@@ -99,8 +100,8 @@ namespace lb {
   }
 
   uint32_t ProbePool::threshold_locked(clock_utils::TimePoint now) {
-    history_.erase(std::remove_if(history_.begin(), history_.end(), [now](const Probe& p) {
-      return now - p.received > std::chrono::seconds(1);
+    history_.erase(std::remove_if(history_.begin(), history_.end(), [this, now](const Probe& p) {
+      return now - p.received > params_.history_window;
     }), history_.end());
     return rif_quantile(history_, params_.q_rif);
   }
@@ -147,6 +148,7 @@ namespace lb {
     if (observation) {
       observed_limit = threshold_locked(now);
       *observation = {};
+      observation->expired_total = expired_total_;
       observation->infinite_limit = params_.q_rif >= 1;
       if (!observation->infinite_limit)
         observation->rif_limit = params_.q_rif <= 0 ? 0 : observed_limit;
@@ -166,6 +168,8 @@ namespace lb {
       observation->selected_latency_stale = cand[*pick].latency_stale;
       observation->selected_probe_age_us = std::chrono::duration_cast<std::chrono::microseconds>(
           now - cand[*pick].received).count();
+      observation->selected_probe_uses = cand[*pick].uses;
+      observation->selected_probe_budget = entries_[idx].budget;
       observation->latency_rif_fallback = std::any_of(cand.begin(), cand.end(), [&](const Probe& p) {
         return p.latency_stale && p.latency_us == 0 &&
                (score_ || !is_hot(p, observed_limit, params_.q_rif, params_.hcl_inclusive));

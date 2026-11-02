@@ -79,6 +79,29 @@ TEST(selection_reports_retained_latency_age_and_startup_fallback) {
   CHECK(info.latency_rif_fallback);
 }
 
+TEST(selection_reports_prior_uses_budget_and_only_expiry_removals) {
+  auto params = unlimited_params();
+  params.max_age = std::chrono::milliseconds(100);
+  lb::ProbePool pool(params);
+  pool.add(P(0, 0, 10, 0));
+  lb::PoolSelection info;
+  CHECK_EQ(*pool.select(at(1), {}, true, &info), 0);
+  CHECK_EQ(info.selected_probe_uses, 0);
+  CHECK(info.selected_probe_budget > 1);
+  CHECK_EQ(info.expired_total, 0u);
+  pool.on_send(0, at(1));
+  CHECK_EQ(*pool.select(at(2), {}, true, &info), 0);
+  CHECK_EQ(info.selected_probe_uses, 1);
+  CHECK_EQ(info.expired_total, 0u);
+  CHECK(!pool.select(at(101), {}, true, &info));
+  CHECK_EQ(info.selected_probe_uses, -1);
+  CHECK_EQ(info.expired_total, 1u);
+  pool.add(P(1, 0, 20, 102));
+  pool.remove_per_query(at(102));
+  pool.select(at(103), {}, true, &info);
+  CHECK_EQ(info.expired_total, 1u);
+}
+
 TEST(selection_observes_raw_history_threshold_without_changing_reuse) {
   auto params = unlimited_params();
   params.q_rif = .5;

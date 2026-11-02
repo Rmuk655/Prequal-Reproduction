@@ -453,6 +453,30 @@ TEST(wrr_zero_successful_qps_is_not_missing_telemetry) {
   CHECK(p.weights()[1] < p.weights()[0] * 0.001);
 }
 
+TEST(wrr_slow_report_cadence_keeps_reports_valid_between_rounds) {
+  Fixture fx(2);
+  fx.deps.wrr_report_ms = 10000;
+  lb::WrrPolicy p(fx.deps);
+  const auto now = clock_utils::now();
+  p.on_telemetry(0, {0, 0, 1, 0, 1000000}, now);
+  p.on_telemetry(1, {0, 0, 1, 0, 1000000}, now);
+  p.on_telemetry(0, {100, 10000, 1000001, 0, 1000000}, now);
+  p.on_telemetry(1, {100, 100000, 1000001, 0, 1000000}, now);
+  p.recompute_weights(now + std::chrono::seconds(11));
+  CHECK_NEAR(p.weights()[0] / p.weights()[1], 10., 1e-9);
+  p.recompute_weights(now + std::chrono::seconds(31));
+  CHECK(p.weights() == (std::vector<double>{1, 1}));
+}
+
+TEST(report_budget_matches_queries_and_idle_probes_without_scaling_twice) {
+  const auto idle = std::chrono::milliseconds(100);
+  CHECK_NEAR(lb::PolicyPoller::matched_interval_ms(100, 0, 3, idle), 10000., 1e-9);
+  const double reports = 3 * 5 + 5 / std::expm1(.5);
+  CHECK_NEAR(lb::PolicyPoller::matched_interval_ms(100, 5, 3, idle),
+             1000 * 100 / reports, 1e-9);
+  CHECK_EQ(lb::PolicyPoller::matched_interval_ms(100, 0, 3, clock_utils::Duration::zero()), 0.);
+}
+
 TEST(wrr_static_mode_ignores_state) {
   Fixture fx(2, {1, 3}, false);
   fx.complete(0, 10.0, true, 20);

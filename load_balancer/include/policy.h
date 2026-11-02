@@ -76,6 +76,7 @@ namespace lb {
     virtual void stop() {}
     // PROBE-frame overhead only; telemetry is a separate measurement.
     virtual ProbeStats probe_stats() const { return {}; }
+    virtual ProbeStats telemetry_stats() const { return {}; }
   };
 
   struct PolicyDeps {
@@ -87,6 +88,8 @@ namespace lb {
     uint64_t seed = 1;                                  // base seed for policy RNGs
     bool wrr_dynamic = true;
     std::string wrr_weight_mode = "cpu";                 // cpu telemetry or legacy latency proxy
+    double wrr_report_ms = 500;
+    double control_time_scale = 1;
     double linear_alpha_us = 1000.0;                    // runner should calibrate at real RIF=1
     double linear_lambda = 0.5;                         // RIF weight; .5 is the paper comparison
     int num_clients = 1;                                // C3's total client count

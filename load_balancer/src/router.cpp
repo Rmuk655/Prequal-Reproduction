@@ -43,6 +43,16 @@ namespace lb {
   RouterConfig from_config(const config::Config& cfg) {
     RouterConfig rc;
     rc.policy = cfg.get_string("policy", rc.policy);
+    rc.control_time_scale = cfg.get_double("control_time_scale", 1);
+    require(std::isfinite(rc.control_time_scale) && rc.control_time_scale > 0 &&
+            rc.control_time_scale <= 86400, "control_time_scale must be in (0,86400]");
+    const auto scaled_ms = [&](double value) {
+      return std::chrono::duration_cast<clock_utils::Duration>(
+          std::chrono::duration<double, std::milli>(value * rc.control_time_scale));
+    };
+    rc.pool.history_window = scaled_ms(1000);
+    rc.probe.min_backoff = scaled_ms(10);
+    rc.probe.max_backoff = scaled_ms(1000);
 
     rc.pool.q_rif = cfg.get_double("q_rif", rc.pool.q_rif);
     rc.pool.hcl_inclusive = cfg.get_bool("hcl_inclusive", false);
@@ -89,9 +99,12 @@ namespace lb {
     rc.ewma_alpha = cfg.get_double("ewma_alpha", rc.ewma_alpha);
     require(rc.ewma_alpha > 0.0 && rc.ewma_alpha <= 1.0, "ewma_alpha must be in (0, 1]");
     rc.unhealthy_after = static_cast<int>(unhealthy_after);
-    rc.cooldown = ms(cooldown_ms);
+    rc.cooldown = scaled_ms(cooldown_ms);
     rc.wrr_dynamic = cfg.get_bool("wrr_dynamic", rc.wrr_dynamic);
     rc.wrr_weight_mode = cfg.get_string("wrr_weight_mode", rc.wrr_weight_mode);
+    rc.wrr_report_ms = cfg.get_double("wrr_report_ms", rc.wrr_report_ms);
+    require(std::isfinite(rc.wrr_report_ms) && rc.wrr_report_ms >= 0 &&
+            rc.wrr_report_ms <= kMaxMs, "wrr_report_ms must be in [0, 86400000]");
     require(rc.wrr_weight_mode == "cpu" || rc.wrr_weight_mode == "latency",
             "wrr_weight_mode must be cpu or latency");
     rc.linear_alpha_us = cfg.get_double("linear_alpha_us", rc.linear_alpha_us);
@@ -135,6 +148,8 @@ namespace lb {
     deps.seed = cfg_.seed;
     deps.wrr_dynamic = cfg_.wrr_dynamic;
     deps.wrr_weight_mode = cfg_.wrr_weight_mode;
+    deps.wrr_report_ms = cfg_.wrr_report_ms;
+    deps.control_time_scale = cfg_.control_time_scale;
     deps.linear_alpha_us = cfg_.linear_alpha_us;
     deps.linear_lambda = cfg_.linear_lambda;
     deps.num_clients = cfg_.num_clients;
@@ -212,6 +227,18 @@ namespace lb {
     ProbeStats total;
     for (const auto& entry : policies_) {
       const auto s = entry.second->probe_stats();
+      total.sent += s.sent;
+      total.received += s.received;
+      total.failed += s.failed;
+    }
+    return total;
+  }
+
+  ProbeStats Router::telemetry_stats() const {
+    std::lock_guard<std::mutex> lk(policy_mu_);
+    ProbeStats total;
+    for (const auto& entry : policies_) {
+      const auto s = entry.second->telemetry_stats();
       total.sent += s.sent;
       total.received += s.received;
       total.failed += s.failed;

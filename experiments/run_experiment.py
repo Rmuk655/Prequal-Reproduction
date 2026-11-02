@@ -1,6 +1,7 @@
 """Run real client/server processes and preserve raw data for Figures 6 and 7."""
 
 import argparse
+import copy
 import csv
 import importlib.util
 import json
@@ -33,6 +34,51 @@ ANTAGONIST_PATTERNS = ("exponential", "periodic", "taper", "ramp", "poisson")
 
 def constrained_capacity(args):
     return args.burst / args.antagonist_multiplier if args.antagonist_multiplier else args.allocation
+
+
+def expected_work_cost(args):
+    if not args.cost_sd:
+        return args.cost_mean
+    a = (1 - args.cost_mean) / args.cost_sd
+    probability = .5 * math.erfc(a / math.sqrt(2))
+    return args.cost_mean + args.cost_sd * math.exp(-a * a / 2) / math.sqrt(2 * math.pi) / probability
+
+
+def scaled_timings(args, nominal_qps):
+    """Resolve reference-time settings once; CPU units and per-query budgets stay unchanged."""
+    effective = copy.deepcopy(args)
+    factor = (args.paper_nominal_qps / args.paper_servers / (nominal_qps / args.servers)
+              if args.time_scale == "auto" else float(args.time_scale))
+    if not math.isfinite(factor) or not 0 < factor <= 86400:
+        raise ValueError("resolved time scale must be finite and in (0,86400]")
+    effective.control_time_scale = factor
+    seconds = ("phase_seconds", "warmup_seconds", "calibration_seconds")
+    milliseconds = ("antagonist_on_ms", "antagonist_off_ms", "history_ms",
+                    "probe_max_age_ms", "probe_timeout_ms", "idle_probe_ms", "request_timeout_ms")
+    for key in seconds:
+        setattr(effective, key, getattr(args, key) * factor)
+    for key in milliseconds:
+        value = getattr(args, key)
+        scaled = max(1, math.ceil(value * factor)) if value else 0
+        if scaled > 86400000:
+            raise ValueError(f"scaled {key} exceeds the supported one-day limit")
+        setattr(effective, key, scaled)
+    # Zero means derive the interval from actual QPS and the already-scaled
+    # idle allowance. Scaling that result again would double-count dilution.
+    for key in ("wrr_report_ms", "yarp_poll_ms"):
+        value = getattr(args, key)
+        if value:
+            setattr(effective, key, value * factor)
+            if getattr(effective, key) > 86400000:
+                raise ValueError(f"scaled {key} exceeds the supported one-day limit")
+    return effective, {
+        "factor": factor, "mode": args.time_scale,
+        "reference_nominal_qps": args.paper_nominal_qps,
+        "reference_servers": args.paper_servers,
+        "basis": "per-server nominal work throughput; Figure 6 QPS anchor, not published Figure 7 QPS",
+        "derived_poll_intervals_scaled_twice": False,
+        "unchanged_physical_timers": "cgroup quota period, OS startup/cleanup safeguards, metrics cadence",
+    }
 
 
 def expected_capacity(args):
@@ -121,7 +167,7 @@ def resolve_layout(args):
         if sum(len(core[:2]) for core in reserved) < args.client_logical_cpus:
             raise ValueError(f"{args.clients} clients need {args.client_logical_cpus} logical CPUs "
                              f"at {args.clients_per_cpu} clients/CPU; increase --client-cores")
-        available = len(cores) - args.client_cores
+        available = len(cores) - args.client_cores - (args.network_monitor_seconds > 0)
         if available < 1 or (args.server_cores is not None and args.server_cores > available):
             raise ValueError(f"only {max(0, available)} backend physical cores remain after "
                              "reserving client cores; reduce clients or the backend core budget")
@@ -158,6 +204,11 @@ def resolve_layout(args):
     if args.loads is None:
         args.loads = (list(SHARED_RAMP_LOADS if args.servers_per_core > 1 else RAMP_LOADS)
                       if args.figure == "6" else [.7, .9] if args.figure == "7" else [.5])
+    if args.repeats is None:
+        args.repeats = 3 if args.figure == "6" else 1
+    if args.time_scale is None:
+        args.time_scale = "auto" if args.figure in ("6", "7") else "1"
+    args.control_time_scale = 1.
     return args
 
 
@@ -377,17 +428,19 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--servers", endpoints, "--policy", phases[0]["policy"], "--ramp", ramp,
             "--policy-phases", schedule, "--start-us", start_us,
             "--cost-mean", args.cost_mean, "--cost-sd", args.cost_sd,
-            "--seed", seed + 7919 * offset, "--timeout-ms", 5000,
+            "--seed", seed + 7919 * offset, "--timeout-ms", args.request_timeout_ms,
             "--logical-clients", logical, "--logical-client-offset", offset,
             "--routing-diagnostics", str(args.routing_diagnostics).lower(),
             "--max-outstanding", 0, "--unhealthy-after", 1_000_000_000,
             "--wrr-weight-mode", "cpu",
+            "--wrr-report-ms", args.wrr_report_ms,
+            "--control-time-scale", args.control_time_scale,
             "--pool-size", args.pool_size,
             "--q-rif", args.q_rif if args.q_rif is not None else (.75 if args.figure == "7" else .84),
             "--hcl-inclusive", str(args.hcl_inclusive).lower(),
             "--r-probe", args.r_probe, "--r-remove", args.r_remove, "--delta", 1,
             "--probe-max-age-ms", args.probe_max_age_ms,
-            "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
+            "--probe-timeout-ms", args.probe_timeout_ms, "--idle-probe-ms", args.idle_probe_ms,
             "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
             "--linear-lambda", args.linear_lambda,
             "--yarp-poll-ms", args.yarp_poll_ms,
@@ -397,7 +450,36 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         clients.append(child)
         commands.append(actual)
         offset += logical
-    finish_by = time.monotonic() + phases[-1]["end_s"] + 30
+    monitors = []
+    if args.network_monitor_seconds > 0:
+        used = set(topology["server_cpus"] + topology["client_cpus"])
+        spare = next(core[0] for core in topology["physical_cores"] if not used.intersection(core))
+        for index, phase in enumerate(phases):
+            if not math.isclose(phase["load"], .7, abs_tol=1e-9):
+                continue
+            width = args.network_monitor_seconds
+            begin = phase["start_s"] + args.warmup_seconds
+            span = phase["end_s"] - begin
+            first = begin + .25 * span
+            last = begin + .75 * span - width
+            if last < first:
+                raise ValueError("network capture must fit in the middle half of the 70% measurement")
+            offset_s = random.Random(seed + index).uniform(first, last)
+            path = directory / f'network-{phase["policy"]}-{index}.plan.json'
+            write_manifest(path, {
+                "start_monotonic_us": start_us + int(offset_s * 1e6), "seconds": width,
+                "max_packets": args.network_monitor_packets, "first_port": args.port,
+                "servers": args.servers, "pcap": str(path.with_suffix(".pcap")),
+                "policy": phase["policy"], "load": phase["load"], "seed": seed,
+                "trial": str(directory), "cpu": spare, "post_warmup": True,
+            })
+            child, actual = processes.launch(
+                ["nice", "-n", "19", sys.executable, ROOT / "experiments/network_monitor.py",
+                 "--plan", path], [spare], path.with_suffix(".log")
+            )
+            monitors.append(child)
+            commands.append(actual)
+    finish_by = time.monotonic() + phases[-1]["end_s"] + args.request_timeout_ms / 1000 + 25
     for i, child in enumerate(clients):
         remaining = finish_by - time.monotonic()
         if remaining <= 0:
@@ -408,6 +490,10 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         path = directory / f"client-{i}.csv"
         if not path.exists() or path.stat().st_size == 0:
             raise RuntimeError(f"client {i} produced no records")
+    for monitor in monitors:
+        monitor.wait(timeout=10)
+        if monitor.returncode != 0:
+            raise RuntimeError(f"network capture failed; inspect {directory}/network-*.log")
     return start_us, commands
 
 
@@ -415,12 +501,7 @@ def calibrate(args, output, topology):
     directory = output / "calibration"
     directory.mkdir()
     # CostDistribution is N(mean,sd) conditioned on X >= 1, not clipped at zero.
-    if args.cost_sd:
-        a = (1 - args.cost_mean) / args.cost_sd
-        probability = .5 * math.erfc(a / math.sqrt(2))
-        mean_cost = args.cost_mean + args.cost_sd * math.exp(-a * a / 2) / math.sqrt(2 * math.pi) / probability
-    else:
-        mean_cost = args.cost_mean
+    mean_cost = expected_work_cost(args)
     nominal_qps = args.servers * args.allocation * 1e6 / mean_cost
     phases = [{"start_s": 0, "end_s": args.calibration_seconds, "policy": "round_robin",
                "load": args.calibration_load, "qps": nominal_qps * args.calibration_load}]
@@ -495,9 +576,25 @@ def run(args, calibration=None):
         args.antagonist_multiplier, args.linear_lambda, args.calibration_load,
         args.r_probe, args.r_remove,
         args.yarp_poll_ms,
+        args.wrr_report_ms,
+        args.probe_timeout_ms, args.idle_probe_ms, args.request_timeout_ms, args.paper_nominal_qps,
     )
     if not all(math.isfinite(value) for value in numbers):
         raise ValueError("experiment numbers must be finite")
+    if not math.isfinite(args.network_monitor_seconds) or args.network_monitor_seconds < 0:
+        raise ValueError("network-monitor-seconds must be finite and nonnegative")
+    if args.network_monitor_packets < 1:
+        raise ValueError("network-monitor-packets must be positive")
+    if args.paper_nominal_qps <= 0 or args.paper_servers < 1:
+        raise ValueError("paper nominal QPS and server count must be positive")
+    if args.time_scale != "auto" and (
+        not math.isfinite(float(args.time_scale)) or not 0 < float(args.time_scale) <= 86400
+    ):
+        raise ValueError("time-scale must be auto or a positive finite factor <=86400")
+    if not 1 <= args.request_timeout_ms <= 86400000 or not 1 <= args.probe_timeout_ms <= 86400000:
+        raise ValueError("request/probe timeouts must be in 1..86400000 ms")
+    if not 0 <= args.idle_probe_ms <= 86400000:
+        raise ValueError("idle-probe-ms must be in 0..86400000")
     if args.servers < 2 or args.clients < 1:
         raise ValueError("need at least two servers and one client")
     if not 0 <= args.slow_servers <= args.servers or not 1 <= args.slow_multiplier <= 16:
@@ -523,16 +620,18 @@ def run(args, calibration=None):
     if not 0 < args.calibration_load <= 1 or not 1 <= args.history_ms <= 86_400_000:
         raise ValueError("calibration load must be in (0,1] and history-ms in 1..86400000")
     if args.repeat_seeds is not None and (
-        args.figure != "7" or len(args.repeat_seeds) != args.repeats
+        args.figure not in ("6", "7") or len(args.repeat_seeds) != args.repeats
         or any(not isinstance(seed, int) or seed < 0 for seed in args.repeat_seeds)
     ):
-        raise ValueError("repeat-seeds needs one nonnegative integer per Figure 7 repeat")
+        raise ValueError("repeat-seeds needs one nonnegative integer per Figure 6/7 repeat")
     if not 0 < args.r_probe <= args.servers or args.r_remove < 0:
         raise ValueError("probe rate must be in (0,servers] and removal rate nonnegative")
     if not 1 <= args.probe_max_age_ms <= 86_400_000:
         raise ValueError("probe-max-age-ms must be in 1..86400000")
     if not 0 <= args.yarp_poll_ms <= 86_400_000:
         raise ValueError("yarp-poll-ms must be in [0,86400000]")
+    if not 0 <= args.wrr_report_ms <= 86_400_000:
+        raise ValueError("wrr-report-ms must be in [0,86400000]")
     if not args.loads or any(not math.isfinite(x) or x <= 0 for x in args.loads):
         raise ValueError("loads must be finite and positive")
     if args.figure == "6" and args.loads != sorted(args.loads):
@@ -550,13 +649,20 @@ def run(args, calibration=None):
         raise ValueError("partial Figure 7 sweeps require --no-plot")
     if args.port < 1024 or args.port + args.servers > 65536:
         raise ValueError("invalid unprivileged backend port range")
-    if args.figure != "7" and args.repeats != 1:
-        raise ValueError("repeats are supported for independent Figure 7 trials; repeat a full ramp separately")
+    if args.figure == "smoke" and args.repeats != 1:
+        raise ValueError("smoke requires one repeat")
     if not 2 <= args.pool_size < args.servers or (
         (1 - args.pool_size / args.servers) * args.r_probe - args.r_remove <= 0
     ):
         raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
     topology = experiment_placement(args)
+    if args.network_monitor_seconds > 0:
+        if not any(math.isclose(load, .7, abs_tol=1e-9) for load in args.loads):
+            raise ValueError("network monitoring requires a 70% load phase")
+        used = set(topology["server_cpus"] + topology["client_cpus"])
+        if not any(not used.intersection(core) for core in topology["physical_cores"]):
+            raise ValueError("network monitoring requires a spare physical core")
+        subprocess.run([sys.executable, ROOT / "experiments/network_monitor.py", "--check"], check=True)
     check_cpu_quota(args)
     print("Warning: CPU affinity and quotas do not provide exclusive cores; unrelated "
           "Linux processes and host activity may contend for these CPUs.", file=sys.stderr, flush=True)
@@ -575,7 +681,7 @@ def run(args, calibration=None):
         "source_dirty": subprocess.run(["git", "diff", "--quiet"], cwd=ROOT).returncode != 0,
         "settings": {key: str(value) if isinstance(value, Path) else value for key, value in vars(args).items()},
         "topology": topology,
-        "deadline_us": 5_000_000, "trials": [], "status": "calibrating",
+        "deadline_us": args.request_timeout_ms * 1000, "trials": [], "status": "calibrating",
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
         "comparison": ("shared-core cgroup experiment, not independent machine isolation"
                        if args.servers_per_core > 1 else
@@ -586,17 +692,48 @@ def run(args, calibration=None):
         "backend_cpu_quota": backend_cpu_quota(args) if args.servers_per_core > 1 else None,
         "cpu_quota_scope": ("whole backend process, including probes; per 100ms period"
                             if args.servers_per_core > 1 else None),
+        "network_monitoring": {
+            "enabled": args.network_monitor_seconds > 0, "load": .7,
+            "seconds": args.network_monitor_seconds, "max_packets": args.network_monitor_packets,
+            "decode": "offline after all measurements", "performance_overhead": "nonzero; diagnostic run",
+        },
     }
     write_manifest(manifest_path, manifest)
     try:
+        requested = copy.deepcopy(args)
+        manifest["reference_settings"] = dict(manifest["settings"])
         if calibration is None:
-            calibration = calibrate(args, output, topology)
+            cost = expected_work_cost(args) * (
+                1 + args.slow_servers / args.servers * (args.slow_multiplier - 1))
+            estimated_qps = args.servers * args.allocation * 1e6 / cost
+            bootstrap, bootstrap_scale = scaled_timings(requested, estimated_qps)
+            calibration = calibrate(bootstrap, output, topology)
+            calibration["bootstrap_timing"] = bootstrap_scale
+        args, timing = scaled_timings(requested, calibration["nominal_qps"])
+        if args.network_monitor_seconds > 0 and (
+            (args.phase_seconds - args.warmup_seconds) / 2 < args.network_monitor_seconds
+        ):
+            raise ValueError("network capture window exceeds the middle half of the post-warmup measurement")
+        manifest["timing"] = timing
+        manifest["settings"] = {key: str(value) if isinstance(value, Path) else value
+                                for key, value in vars(args).items()}
+        manifest["deadline_us"] = args.request_timeout_ms * 1000
+        manifest["reporting"] = {
+            "wrr": "estimated Prequal budget" if args.wrr_report_ms == 0 else "fixed interval",
+            "yarp": "estimated Prequal budget" if args.yarp_poll_ms == 0 else "fixed interval",
+            "target": "offered queries * r_probe + Poisson idle-probing allowance",
+            "limitation": "matched expected sent-report rates, not forced equal successful responses",
+        }
         manifest["calibration"] = calibration
         manifest["status"] = "running"
         write_manifest(manifest_path, manifest)
         print(f'Nominal capacity {calibration["nominal_qps"]:.2f} qps; '
               f'Linear alpha {calibration["alpha_us"]:.1f} us '
               f'({calibration["rif1_samples"]} RIF-1 observations)', flush=True)
+        print(f'Time scale {timing["factor"]:.4g}x; phase {args.phase_seconds:.1f}s; '
+              f'probe expiry {args.probe_max_age_ms}ms; deadline {args.request_timeout_ms}ms. '
+              'Budget-matched poll intervals derive from QPS, not another multiplication.',
+              flush=True)
         if args.figure in ("6", "smoke"):
             phases = []
             for load in args.loads:
@@ -606,10 +743,12 @@ def run(args, calibration=None):
                         "start_s": start, "end_s": start + args.phase_seconds,
                         "policy": policy, "load": load, "qps": load * calibration["nominal_qps"],
                     })
-            manifest["trials"].append(trial(
-                args, output, topology, phases, calibration["alpha_us"], 0, "ramp",
-            ))
-            write_manifest(manifest_path, manifest)
+            for repeat in range(args.repeats):
+                name = "ramp" if args.repeats == 1 else f"ramp-r{repeat}"
+                manifest["trials"].append(trial(
+                    args, output, topology, phases, calibration["alpha_us"], repeat, name,
+                ))
+                write_manifest(manifest_path, manifest)
         else:
             jobs = [(repeat, load, policy) for repeat in range(args.repeats)
                     for load in args.loads for policy in args.policies]
@@ -632,15 +771,18 @@ def run(args, calibration=None):
             summary = analysis.analyze(manifest_path, plots=not args.no_plot)
             if args.figure == "6":
                 comparisons = []
-                for load in args.loads:
-                    rows = {r["policy"]: r for r in summary if r["load"] == load}
-                    comparisons.append({
-                        "load": load, "wrr_errors_per_s": rows["wrr"]["errors_per_s"],
-                        "prequal_errors_per_s": rows["prequal"]["errors_per_s"],
-                        "wrr_p99_us": rows["wrr"]["p99_us"],
-                        "prequal_p99_us": rows["prequal"]["p99_us"],
-                        "prequal_lower_p99": rows["prequal"]["p99_us"] < rows["wrr"]["p99_us"],
-                    })
+                for measured in manifest["trials"]:
+                    for load in args.loads:
+                        rows = {r["policy"]: r for r in summary
+                                if r["load"] == load and r["repeat"] == measured["repeat"]}
+                        comparisons.append({
+                            "load": load, "repeat": measured["repeat"], "seed": measured["seed"],
+                            "wrr_errors_per_s": rows["wrr"]["errors_per_s"],
+                            "prequal_errors_per_s": rows["prequal"]["errors_per_s"],
+                            "wrr_p99_us": rows["wrr"]["p99_us"],
+                            "prequal_p99_us": rows["prequal"]["p99_us"],
+                            "prequal_lower_p99": rows["prequal"]["p99_us"] < rows["wrr"]["p99_us"],
+                        })
                 (output / "comparison.json").write_text(json.dumps(comparisons, indent=2) + "\n")
         manifest["status"] = "complete"
         write_manifest(manifest_path, manifest)
@@ -674,6 +816,9 @@ def options(argv=None):
     parser.add_argument("--client-processes", type=int,
                         help="host independent logical clients in this many processes (default: clients)")
     parser.add_argument("--routing-diagnostics", action="store_true")
+    parser.add_argument("--network-monitor-seconds", type=float, default=0,
+                        help="bounded payload-only captures at 70%%, after warmup, on a spare core")
+    parser.add_argument("--network-monitor-packets", type=int, default=100000)
     parser.add_argument("--workers", type=automatic_count,
                         help="workers per backend or auto (default: servers; share one core)")
     parser.add_argument("--slow-servers", type=int, default=0)
@@ -696,6 +841,15 @@ def options(argv=None):
     parser.add_argument("--warmup-seconds", type=float, default=5)
     parser.add_argument("--calibration-seconds", type=float, default=20)
     parser.add_argument("--calibration-load", type=float, default=.1)
+    parser.add_argument("--time-scale",
+                        help="auto uses calibrated per-server throughput versus the paper anchor; "
+                             "numeric factor overrides (Figure 6/7 default auto; smoke 1)")
+    parser.add_argument("--paper-nominal-qps", type=float, default=5600 / .75,
+                        help="reference fleet QPS at 100%% allocation (default Figure 6 estimate 7466.67)")
+    parser.add_argument("--paper-servers", type=int, default=100)
+    parser.add_argument("--request-timeout-ms", type=int, default=5000)
+    parser.add_argument("--probe-timeout-ms", type=int, default=200)
+    parser.add_argument("--idle-probe-ms", type=int, default=100)
     parser.add_argument("--pool-size", type=automatic_count,
                         help="pool entries or auto (default: max(4,floor(.16*servers)), validity-capped)")
     parser.add_argument("--pool-fraction", type=float, default=.16,
@@ -707,10 +861,13 @@ def options(argv=None):
     parser.add_argument("--probe-max-age-ms", type=int, default=1000)
     parser.add_argument("--yarp-poll-ms", type=float, default=0,
                         help="0 matches Prequal's estimated probe budget; 500 retains paper interval")
+    parser.add_argument("--wrr-report-ms", type=float, default=0,
+                        help="0 matches Prequal's estimated report budget (scaled experiment); "
+                             "positive value fixes the out-of-band interval")
     parser.add_argument("--q-rif", type=float, default=None)
     parser.add_argument("--hcl-inclusive", action="store_true")
     parser.add_argument("--linear-lambda", type=float, default=.5)
-    parser.add_argument("--repeats", type=int, default=1)
+    parser.add_argument("--repeats", type=int, help="independent trials (Figure 6 default 3; otherwise 1)")
     parser.add_argument("--repeat-seeds", type=int, nargs="+")
     parser.add_argument("--label", default="", help="additional Figure 7 chart label")
     parser.add_argument("--loads", type=float, nargs="+",

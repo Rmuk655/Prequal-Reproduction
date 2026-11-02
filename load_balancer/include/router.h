@@ -68,6 +68,8 @@ namespace lb {
     clock_utils::Duration cooldown = std::chrono::seconds(1);
     bool wrr_dynamic = true;
     std::string wrr_weight_mode = "cpu"; // cpu (paper) or latency (legacy client-side proxy)
+    double wrr_report_ms = 500;
+    double control_time_scale = 1;
     double linear_alpha_us = 1000.0;
     double linear_lambda = 0.5;
     int num_clients = 1;
@@ -111,6 +113,7 @@ namespace lb {
     Policy& policy() { return *policy_; }
     std::string policy_name() const;
     ProbeStats probe_stats() const;
+    ProbeStats telemetry_stats() const;
     const RouterConfig& config() const { return cfg_; }
 
    private:

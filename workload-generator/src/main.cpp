@@ -67,6 +67,8 @@ namespace {
       "  --cooldown-ms N        time before an unhealthy server is retried (default 1000)\n"
       "  --wrr-dynamic BOOL     adapt weights; false keeps static weights (default true)\n"
       "  --wrr-weight-mode MODE cpu (paper QPS/normalized CPU, default) or latency (legacy)\n"
+      "  --wrr-report-ms X      CPU report interval (default 500); 0 matches Prequal's budget\n"
+      "  --control-time-scale X scale internal history/cache/recompute/I/O timers (default 1)\n"
       "  --linear-alpha-us X    positive RIF=1 service cost; calibrate in runner (default 1000)\n"
       "  --linear-lambda X      RIF weight in [0,1] (default .5; calibrated variants differ)\n"
       "  --num-clients N        positive total client count for C3 (default 1)\n"
@@ -90,6 +92,8 @@ namespace {
       "linear_alpha_us", "linear_lambda", "num_clients", "c3_beta", "yarp_poll_ms",
       "logical_clients", "logical_client_offset", "routing_diagnostics",
       "hcl_inclusive",
+      "wrr_report_ms",
+      "control_time_scale",
   };
 
   std::string usage() {
@@ -289,17 +293,23 @@ int main(int argc, char* argv[]) {
     install_signal_handlers();
     wg::Summary s = gen.run();
     g_generator.store(nullptr);
-    lb::ProbeStats probes;
+    lb::ProbeStats probes, telemetry;
     for (auto* router : routers) {
       router->stop();
       const auto stats = router->probe_stats();
       probes.sent += stats.sent;
       probes.received += stats.received;
       probes.failed += stats.failed;
+      const auto reports = router->telemetry_stats();
+      telemetry.sent += reports.sent;
+      telemetry.received += reports.received;
+      telemetry.failed += reports.failed;
     }
     s.probes_sent = probes.sent;
     wg::print_summary(std::cout, s);
     std::cout << "probe_replies received=" << probes.received << " failed=" << probes.failed << "\n";
+    std::cout << "telemetry sent=" << telemetry.sent << " received=" << telemetry.received
+              << " failed=" << telemetry.failed << "\n";
   } catch (const std::exception& e) {
     g_generator.store(nullptr);
     std::cerr << "workload_generator: run failed: " << e.what() << "\n";

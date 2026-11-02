@@ -76,10 +76,11 @@ namespace lb {
     void recompute_weights(clock_utils::TimePoint now = clock_utils::now());
     void on_telemetry(int server, const wire::TelemetryResp& sample,
                       clock_utils::TimePoint now = clock_utils::now());
+    void on_rate(double qps) override;
     void start() override;
     void stop() override;
     // Telemetry requests are not PROBE frames and must not enter probes/query.
-    ProbeStats telemetry_stats() const;
+    ProbeStats telemetry_stats() const override;
 
    private:
     void recompute_locked(clock_utils::TimePoint now);
@@ -90,6 +91,9 @@ namespace lb {
     bool dynamic_;
     std::string weight_mode_;
     clock_utils::Duration interval_;
+    clock_utils::Duration telemetry_max_age_ = std::chrono::seconds(2);
+    double report_ms_, probes_per_query_, control_time_scale_;
+    clock_utils::Duration idle_interval_;
     mutable std::mutex mu_;
     std::vector<double> static_weights_;
     std::vector<double> weights_;
@@ -178,6 +182,7 @@ namespace lb {
     double poll_ms_;
     double probes_per_query_;
     double idle_seconds_;
+    clock_utils::Duration max_cache_age_;
   };
 
   // Shared pool policy: Prequal uses HCL, linear minimizes

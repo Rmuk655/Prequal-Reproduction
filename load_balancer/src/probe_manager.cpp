@@ -211,10 +211,10 @@ namespace lb {
                           : nullptr;
       if (!sc.conn) {
         sc.next_connect = clock_utils::now() + sc.backoff;
-        sc.backoff = std::min<clock_utils::Duration>(sc.backoff * 2, kMaxBackoff);
+        sc.backoff = std::min(sc.backoff * 2, params.max_backoff);
         return false;
       }
-      sc.backoff = kMinBackoff;
+      sc.backoff = params.min_backoff;
       // Bound a send to a backend that has stopped reading, so the worker
       // can't wedge on it (and stop() can't hang on it).
       auto us = std::chrono::duration_cast<std::chrono::microseconds>(params.probe_timeout).count();
@@ -417,6 +417,7 @@ namespace lb {
         for (size_t s = w; s < n; s += W) {
           ServerConn sc;
           sc.server = static_cast<int>(s);
+          sc.backoff = params.min_backoff;
           wk->conns.push_back(std::move(sc));
         }
         ws.push_back(std::move(wk));

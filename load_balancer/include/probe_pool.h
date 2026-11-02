@@ -67,6 +67,7 @@ namespace lb {
   struct PoolParams {
     size_t max_size = 16;                                        // m
     clock_utils::Duration max_age = std::chrono::seconds(1);
+    clock_utils::Duration history_window = std::chrono::seconds(1);
     double q_rif = 0.84;                                         // HCL hot/cold quantile
     double r_probe = 3.0;                                        // probes per query
     double r_remove = 1.0;                                       // removals per query
@@ -90,6 +91,9 @@ namespace lb {
     bool selected_latency_stale = false;
     bool latency_rif_fallback = false;
     int64_t selected_probe_age_us = -1;
+    int selected_probe_uses = -1;
+    int selected_probe_budget = -1;
+    uint64_t expired_total = 0;
   };
 
   // Paper eq. 1. Returns +infinity when the denominator is <= 0 or num_servers == 0.
@@ -168,6 +172,7 @@ namespace lb {
     std::vector<Probe> history_;   // raw responses, never locally RIF-bumped; <=4096, <=1s
     double remove_acc_ = 0.0;
     bool remove_oldest_next_ = true;
+    uint64_t expired_total_ = 0;
     Score score_;
     std::function<void(const Probe&)> fresh_;
   };

@@ -76,9 +76,10 @@ stopped and preserved, and must not be labelled a 16-entry-pool reproduction.
 The corrected rerun explicitly supplies `--pool-size 16` for every calibration
 and Figure 6/7 experiment, and uses a new output directory.
 
-Work distribution, per-backend allocation/burst, antagonist timing, policy
-parameters and phase durations are not scaled with fleet size. Calibration
-automatically measures this fleet's nominal QPS and Linear alpha. These are
+Changing fleet size alone does not rescale work costs or policy budgets.
+Shared-core packing scales CPU shares, and measured per-server throughput
+now determines the time scaling described below. Calibration automatically
+measures this fleet's nominal QPS and Linear alpha. These are
 scaled experiments, not a promise of numerical agreement with the paper.
 Historical results below retain their original ten-server layouts.
 
@@ -244,6 +245,94 @@ throttling. This is functional quota/pinning evidence, not a full Figure 6/7
 run or a performance claim; the phases are too short for that interpretation.
 
 ## Capacity and timings
+
+Regular Figure 6/7 profiles now use `time_scale: auto`. Reference nominal
+throughput is estimated from Figure 6's 5,600 QPS at 75%:
+`paper_nominal_qps=5600/.75`, over `paper_servers=100`. This is a Figure 6
+anchor, **not an exact published Figure 7 QPS**. Override it explicitly with
+`--paper-nominal-qps` and `--paper-servers` when using a different reference.
+The common time factor is
+`(paper_nominal_qps/paper_servers)/(calibrated_nominal_qps/servers)`.
+Thus halving the fleet without changing per-server capacity does not double
+timers; packing more backends/core stretches timers according to calibrated
+per-server throughput. Calibration bootstraps its duration from expected work
+cost and allocation, then measurement uses the observed calibration result.
+
+The factor scales probe expiry, idle probing, probe response timeouts, backend
+latency history, HCL response history, YARP cache validity, WRR recomputation
+and report validity, report I/O deadlines, request deadlines, antagonist ON/OFF
+durations, and phase/warmup/calibration durations. CPU quotas, allocations, burst
+capacities, antagonist severity, work CPU cost, pool size, probes/query,
+removals/query and reuse rules are unchanged. Physical cgroup quota periods,
+OS startup/cleanup safety limits and monitoring cadence are not model timers.
+Manifests retain both `reference_settings` and effective `settings`, the time
+factor and calibration basis. Existing results are never retroactively scaled.
+Use `--time-scale 1` for the older fixed-wall-clock model or an explicit numeric
+factor for controlled checks. A ~14x factor stretches a 30-second phase to
+~7 minutes; three full Figure 6 ramps can take roughly 6.5 hours.
+
+Both `--wrr-report-ms 0` (new reproduction default) and `--yarp-poll-ms 0`
+derive an all-backend polling interval from the **same estimated Prequal
+report budget** at the actual per-client offered QPS. For Poisson arrivals at
+rate q and idle interval t, the budget is `r_probe*q + q/(exp(q*t)-1)`,
+with idle limit `1/t` at q=0. The poll interval is fleet size divided by this
+budget. The already-scaled idle interval enters this calculation: derived
+intervals are **not scaled again**. Positive fixed intervals are scaled once.
+The target is expected sent reports, not a feedback loop forcing equal reply
+counts after timeouts. Prequal/Linear/C3 share the same probe rules; Random,
+RR and client-local LL variants do not acquire artificial probes.
+This is a **time-scaled, budget-matched variant**, not literal fixed-500-ms
+YARP. The paper specifies 500 ms for YARP, not WRR's reporting cadence.
+The earlier implementation's 500 ms WRR polling could produce
+`100*100/.5=20,000` telemetry requests/s; archived results retain that overhead.
+
+Figure 6 defaults to three independent seeded ramps, with fresh backend and
+client processes for each and one frozen work calibration. Use
+`--repeat-seeds 201 202 203` for explicit seeds, or `--repeats 1` for a single
+ramp. Summary/comparison rows retain repeat/seed identity. Each seed gets its
+own plot; `figure6.png` shows the first seed, not a concatenated or pooled run.
+
+### One-command monitored Figure 6/7 batch
+
+```sh
+# One-time installation/permission setup, as your normal user:
+bash experiments/setup_network_monitor.sh
+
+MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 python -u -m experiments.reproduce_scaled \
+  --servers 100 --clients 100 --server-cores 8 \
+  --seeds 201 202 203 --out results/scaled-paper-100-monitored-new
+```
+
+The script runs Figure 6's three ramps, then Figure 7's nine policies at
+70%/90% for each seed (54 trials), without overlapping measurements.
+Both use **identical-work backends**, not a 50/50 slow-server cohort:
+that heterogeneous experiment belongs to the paper's Figure 9.
+The batch's lower-load Figure 6 ramp replaces 65% with **70%** to provide
+the requested capture point. Other settings come from the regular profiles,
+including the existing Figure 6 headroom adaptation (26.4 s ON / 40 s OFF
+before time scaling; not the paper's 26.4 s / 5.6 s).
+
+For each 70% phase only, a helper samples up to 30 **actual** seconds or
+100,000 payload-bearing packets at a seeded-random position inside the middle
+half of the post-warmup measurement. It runs at low priority on a spare
+physical core; auto-fit reserves that core. Monitoring has nonzero overhead,
+so manifests label this a diagnostic, shared-core, time-scaled adaptation.
+No capture is scheduled at 90% or other loads. The packet cap can end a
+sample early; capture metadata records actual times and kernel drop counts.
+Setup installs a restricted, root-owned tcpdump copy with `CAP_NET_RAW`;
+the runner itself does not use sudo. TShark is Wireshark's command-line
+decoder, not a replacement for its GUI.
+
+After **both** figures finish, offline TShark decoding reconstructs complete
+RPCs across TCP segments, removes repeated PDU observations, and writes
+request/probe/telemetry graphs and sampled backend routing counts under each
+figure's `network-analysis/`. Request CSV diagnostics additionally show pool
+occupancy, selected report ages, observed expiry removals and previously-used
+selected probes. Reuse is not inferred from packets. Lifetime probe/report
+counters include warmup and drain; they are not per-phase rates. Payload-only
+captures cannot measure SYN/connection churn, and TCP retransmission
+annotations are not application request failures. Missing/failed captures
+or decoding errors fail the batch explicitly. `batch.json` records progress.
 
 Work costs are CPU microseconds spent performing real hash computation, drawn
 from the existing positive truncated normal distribution. `cost_mean` and
@@ -514,9 +603,10 @@ The offered load, not observed completion throughput, controls the estimate.
 The generator refreshes the budget during ramp changes and policy switches;
 the selector still only reads cached server RIF and never performs network I/O.
 
-Use `--yarp-poll-ms 500` for the literal-paper fixed-interval baseline. Direct
+Use `--yarp-poll-ms 500 --time-scale 1` for the literal-paper fixed-interval baseline. Direct
 client invocations retain that fixed default for backward compatibility.
-WRR's separate telemetry interval remains 500 ms. Logs now include received
+The reproduction runner now budget-matches WRR too; direct client invocations
+retain their separate 500 ms telemetry default. Logs include received
 and failed probe counts. Slow RPCs or a saturated client can prevent the poller
 from achieving its requested rate; compare actual counters rather than
 assuming the nominal budgets matched. Initial full-round polling, idle time,

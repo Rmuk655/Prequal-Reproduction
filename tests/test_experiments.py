@@ -127,7 +127,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             data = Path(directory) / "data"
             data.mkdir()
             args = runner.options(["--out", str(Path(directory) / "run"), "--figure", "6",
-                                   "--loads", ".2", ".4", "--no-plot"])
+                                   "--loads", ".2", ".4", "--repeats", "1", "--no-plot"])
             def trial(args, output, topology, phases, alpha, repeat, name):
                 with (data / "client-0.csv").open("w") as stream:
                     writer = csv.DictWriter(
@@ -137,7 +137,8 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
                     for phase in phases:
                         writer.writerow({"scheduled_us": int((phase["start_s"] + 15) * 1e6),
                                          "policy": phase["policy"], "latency_us": 100, "status": 0})
-                return {"path": str(data), "warmup_s": 5, "repeat": repeat, "phases": phases}
+                return {"path": str(data), "warmup_s": 5, "repeat": repeat,
+                        "seed": args.seed, "phases": phases}
             with patch.object(runner, "placement", return_value={}), \
                  patch.object(runner, "trial", side_effect=trial):
                 manifest = runner.run(args, {"nominal_qps": 100, "alpha_us": 17, "rif1_samples": 20})
@@ -150,6 +151,40 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         args = runner.options(["--out", "unused", "--figure", "6", "--loads", ".4", ".2"])
         with self.assertRaisesRegex(ValueError, "must be increasing"):
             runner.run(args)
+
+    def test_figure6_defaults_to_three_independent_seeds(self):
+        args = runner.options(["--out", "unused", "--figure", "6"])
+        self.assertEqual(args.repeats, 3)
+        args = runner.options(["--out", "unused", "--figure", "6", "--repeat-seeds", "201", "202", "203"])
+        self.assertEqual(args.repeat_seeds, [201, 202, 203])
+
+    def test_auto_time_scale_uses_per_server_throughput_not_fleet_size(self):
+        scales = []
+        for servers, qps in ((100, 500), (50, 250)):
+            args = runner.options(["--out", "unused", "--figure", "7",
+                                   "--servers", str(servers), "--auto-fit"])
+            effective, timing = runner.scaled_timings(args, qps)
+            scales.append(timing["factor"])
+            self.assertAlmostEqual(effective.phase_seconds, 30 * timing["factor"])
+            self.assertEqual(effective.r_probe, args.r_probe)
+            self.assertEqual(effective.pool_size, args.pool_size)
+            self.assertEqual(effective.allocation, args.allocation)
+            self.assertEqual(effective.wrr_report_ms, 0)
+            self.assertEqual(effective.yarp_poll_ms, 0)
+            self.assertEqual(args.phase_seconds, 30)
+        self.assertAlmostEqual(scales[0], scales[1])
+        self.assertAlmostEqual(scales[0], (5600 / .75 / 100) / 5)
+
+    def test_time_scaling_covers_idle_expiry_deadlines_antagonists_and_fixed_reports_once(self):
+        args = runner.options(["--out", "unused", "--figure", "7", "--time-scale", "8",
+                               "--yarp-poll-ms", "500", "--wrr-report-ms", "500"])
+        effective, _ = runner.scaled_timings(args, 100)
+        for key in ("phase_seconds", "warmup_seconds", "calibration_seconds",
+                    "probe_max_age_ms", "probe_timeout_ms", "idle_probe_ms",
+                    "history_ms", "antagonist_on_ms", "antagonist_off_ms", "request_timeout_ms",
+                    "yarp_poll_ms", "wrr_report_ms"):
+            self.assertEqual(getattr(effective, key), 8 * getattr(args, key), key)
+        self.assertEqual(effective.control_time_scale, 8)
 
     def test_shared_core_requires_positive_packing_and_explicit_capacities_must_fit(self):
         for flag in ("--servers-per-core", "--client-cores"):
