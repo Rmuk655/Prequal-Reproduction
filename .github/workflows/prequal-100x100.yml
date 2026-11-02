@@ -47,10 +47,13 @@ jobs:
               except OSError:
                   pass
           count = len(cores)
-          if count < 3:
-              raise SystemExit(f"Need at least 3 available physical cores; runner exposes {count}")
-          servers = min(100, count - 1)
+          # Attempt the full 100-server layout when hardware allows it.
+          # On a 1-core hosted runner, fall back to 3 backend processes
+          # sharing that core, retaining 100 client processes for functional load.
+          servers = 100 if count >= 101 else (max(3, count - 1) if count else 0)
           pool = 6 if servers >= 19 else 2
+          if servers < 3:
+              raise SystemExit("Runner exposes no usable physical CPU")
           print(f"PHYSICAL_CORES={count}")
           print(f"SERVERS={servers}")
           print(f"POOL_SIZE={pool}")
@@ -65,6 +68,15 @@ jobs:
 
       - name: Run C++ and backend integration tests
         run: ctest --test-dir build --output-on-failure
+
+      - name: Report execution topology
+        run: |
+          echo "Backend processes: $SERVERS"
+          echo "Logical client processes: 100"
+          echo "Physical cores visible: $PHYSICAL_CORES"
+          if [ "$SERVERS" -lt 100 ]; then
+            echo "::warning::Shared-core fallback: this is a functional/load test, not the 11-core WSL performance layout."
+          fi
 
       - name: Figure 6 load ramps (100 clients; largest safe backend fleet)
         run: |
