@@ -172,7 +172,7 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             "--r-probe", args.r_probe, "--r-remove", args.r_remove, "--delta", 1,
             "--probe-max-age-ms", args.probe_max_age_ms,
             "--probe-timeout-ms", 200, "--idle-probe-ms", 100,
-            "--num-clients", args.clients, "--linear-alpha-us", alpha_us,
+            "--linear-alpha-us", alpha_us,
             "--linear-lambda", args.linear_lambda,
             "--yarp-poll-ms", args.yarp_poll_ms,
             "--out", directory / f"client-{i}.csv",
