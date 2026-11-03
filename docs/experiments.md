@@ -7,6 +7,97 @@ The antagonist is an embedded CPU-availability controller, not an executable.
 
 ## Build and run
 
+Figure 7 defaults to two load panels, reference-time latency, and a zoomed
+333.333 ms axis. Dark/light bars are mean per-seed p90/p99; black lines span
+the minimum and maximum per-seed p99, not a confidence interval. Finite values
+beyond the axis retain their numeric labels with `>`; TO/ERR denotes censored
+quantiles. LL cyclic/random tie controls are included when present.
+Use `python -m metrics.analysis MANIFEST --figure7-max-ms 5000` for a full-range
+reference-time chart, or `--no-reference-time` for wall-clock milliseconds.
+These display defaults do not change experiment timing or Figure 6.
+
+The hosted-runner workflow retains `--allow-shared-cores` as an explicit
+functional-test fallback when separate backend/client cores are unavailable.
+It preserves 100 generator processes with `--client-processes 100` and uses
+`--time-scale 1`, rather than the automatic reference-time scaling used by
+regular reproductions. This fallback does not enforce per-backend quotas or
+provide performance isolation. Do not combine it with `--auto-fit`,
+`--servers-per-core`, or multiple client cores; those are the separate,
+quota-validated portable-layout mode.
+
+### Wireshark/Lua demonstration
+
+For a **new live capture with automatic antagonist overlays**, run from the
+repository root after other experiments finish:
+
+```sh
+python -u -m experiments.live_antagonist_demo \
+  --out results/live-antagonist-demo
+```
+
+This defaults to 100 backends and 100 logical clients on eight backend cores,
+70% offered load, one fresh shared calibration, and sequential Prequal/WRR
+trials with the same seed. It refuses overlapping repository experiments and
+existing output directories. It needs the normal compiled backend/generator,
+TShark, and capture permissions (`bash experiments/setup_network_monitor.sh`).
+Use `--dry-run` to inspect settings without launching anything.
+
+The demo intentionally uses periodic, per-server seeded 2s ON/8s OFF
+reference-time episodes with 8x reduced capacity, not natural production
+antagonists. All timers scale together; report budgets are not retuned.
+Each capture spans 30 reference seconds (three cycles). At a 14x time factor,
+allow roughly 20 minutes including calibration, warmup and drain for both
+policies. This is diagnostic traffic, not a zero-overhead performance run.
+
+`antagonist-overlay.png` updates after each policy finishes; it is **not a
+continuously refreshed chart during capture**. Blue shows application QUERY/s
+decoded from the real PCAP by TShark and `metrics/prequal_rpc.lua`. Red
+hatching/shading overlays antagonist ON state from backend `available`
+samples. Both policies use common QPS scales and server IDs; trace servers
+are selected by ON/OFF exposure, never by the apparent algorithm advantage.
+The red signal represents synthetic capacity pacing, not measured host CPU
+interference. Actual transitions are sampled, not inferred from the schedule.
+
+`antagonist-overlay.json` includes per-server ON/OFF exposure and conditional
+QPS, packet/Lua/backend-data hashes, clock alignment information, and a
+constrained-routing ratio versus a time-bin uniform-routing baseline.
+Below one means fewer requests to constrained servers than uniform routing
+would predict; it does not prove causation or that Prequal routes zero
+requests there. WRR may also adapt. The script does not enforce a winner.
+`packets-*.queries.csv` preserves deduplicated Lua-decoded query timestamps;
+the original PCAPs remain under each policy's trial directory for Wireshark.
+Capture drops, early packet-limit termination, missing capacity coverage and
+clock discontinuities fail explicitly instead of producing a misleading plot.
+Wall/monotonic anchors are measured together; backend starts still use RPC
+midpoint estimates and capacity transitions have the recorded sampling
+uncertainty. Sequential runs do not have exactly synchronized transitions.
+
+Decode a saved capture directly, without using any client CSV measurements:
+
+```sh
+python -m experiments.analyze_network \
+  --capture results/figure7-workload-similarity-100-20261103-r1/current-100/controls-prequal-0.7-seed3103/prequal-70-r0/network-prequal-0.plan.capture.json \
+  --out results/wireshark-demo/prequal
+```
+
+The new output prefix produces a PNG, decoded per-second/per-backend RPC-count
+CSV, TShark log, and JSON provenance containing the exact Lua decoder command
+and SHA-256 hashes of the PCAP and Lua script. Reusing an output prefix fails
+explicitly. This is live decoding of recorded traffic, not a new experiment.
+Packet-only charts show RPC traffic over time and mean application QPS per
+backend during the capture. They do not reconstruct probe pools or queueing
+latency from packets. Short capture windows cannot establish full-run balance.
+
+Combined `*-diagnostics.png` dashboards use client logs for full-window mean
+and median one-second per-backend QPS (including zero bins), with the packet
+RPC timeline appended when available. They are not packet-only evidence.
+Pool axes use absolute values from zero to configured capacity, without offsets.
+New instrumented WRR CSVs also include selected effective weight/share,
+healthy-weight CV, latest telemetry age, the age of the report actually used
+to compute the selected weight, and static-fallback status. These are
+selection-sampled client-local diagnostics, not full-fleet weight snapshots.
+Older runs explicitly show that weight history was not recorded.
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=RelWithDebInfo
 cmake --build build -j4
@@ -159,15 +250,17 @@ CPU plots still measure **work-thread CPU only**, not the whole-cgroup CPU.
 Figure 6 normalizes each backend by **its own scaled allocation**, not by a
 whole physical core: with 13 backends/core, 100% on the plot means 1.9225% of
 one core; its whole-process cap is 7.69% of a core. Do not divide the plotted
-percentage by 13 again. Shared-core CPU heatmaps use aligned **five-second**
-windows of cumulative CPU counters (one observation/backend/window), rather
-than ratios over short, jittery logging intervals. Dedicated-core heatmaps
-use one-second windows. Counter values are interpolated at covered window
+percentage by 13 again. Figure 6 CPU heatmaps now default to aligned **five
+reference-second** windows of cumulative CPU counters (one
+observation/backend/window), rather than ratios over short, jittery logging
+intervals. Each run multiplies that window by its own recorded time scale;
+there is no fixed 71-second window or dependency on a 100-server fleet.
+Counter values are interpolated at covered window
 boundaries; no uncovered windows are extrapolated and no utilization values
 are clipped. The heatmap keeps the observed burst range, which can exceed the
 paper's 250% axis. `figure6-cpu-windows.csv` preserves the plotted observations.
 
-Shared-core Figure 6 runs now default to **25, 35, 50, 65, 80, 100, 120, 140,
+Shared-core Figure 6 runs now default to **25, 35, 50, 70, 80, 100, 120, 140,
 160%** of calibrated nominal allocation. This deliberately starts below the
 paper's 75% to expose the low-load regime despite shared scheduling and
 whole-process control-plane overhead. Dedicated-core runs retain the paper's
@@ -184,6 +277,62 @@ MPLBACKEND=Agg python metrics/analysis.py \
   results/shared-core-full-100-pool16-20261102-r1/figure6-seed201/manifest.json \
   --out results/figure6-seed201-cpu-redraw
 ```
+
+The accepted Figure 6 presentation is now the default for new experiments and
+saved-run analysis: **one reference-second latency windows, five
+reference-second CPU windows, equal-weight means across seeds with min-max
+shading, reference-time axes, and a view starting at the first load at least
+50%**. The 25%/35% lead-ins remain recorded and included in `summary.csv`; they
+are omitted only from this view, not reclassified as warmup or deleted.
+Custom ramps entirely below 50% retain their full range. The dedicated-core
+75--174% ramp is unchanged. Figure 7 plotting defaults are unchanged.
+
+All fleet sizes, including 10, 50 and 100 servers, use their manifest's own
+scale `S`: latency windows are `S` wall-clock seconds and CPU windows are
+`5*S`. Fleet size alone does not determine `S`; measured **per-server**
+throughput does. At `S=1`, those windows are one and five wall-clock seconds.
+
+Average each window's per-seed percentiles with equal seed weights; shading
+shows the minimum and maximum across seeds, not a confidence interval. This is
+not the percentile of pooled requests. Timeouts and failures remain included.
+The CPU heatmap counts observations from all seeds. Exported window CSVs retain
+wall-clock units. `figure6-plot-settings.json` records resolved window widths,
+time units, selected trials and omitted loads so a redraw is auditable.
+
+```sh
+MPLBACKEND=Agg python metrics/analysis.py \
+  results/scaled-paper-100-monitored-20261102-r1/figure6/manifest.json \
+  --out results/scaled-paper-100-monitored-20261102-r1-redraw/figure6-default-frozen
+MPLBACKEND=Agg python metrics/analysis.py \
+  results/scaled-paper-100-monitored-20261102-r1/figure7/manifest.json \
+  --out results/scaled-paper-100-monitored-20261102-r1-redraw/figure7 \
+  --reference-time
+```
+
+`--reference-time` divides plotted latency and elapsed time by the manifest's
+time scale, and converts plotted errors/s to errors/reference-second. Figure 7
+then ends at **5000 reference ms**. Its original approximately 72-second
+wall-clock timeout corresponds to five reference seconds; reference-time
+numbers are not measurements of actual wall-clock latency. Figure 7 already
+uses the mean of per-repeat p90/p99 values. Its labels occupy separate rows to
+avoid collisions for short bars. To explicitly restore a full-range,
+single-seed, one-wall-clock-second latency / five-wall-clock-second CPU
+presentation, use `--no-combine-seeds --no-reference-time
+--latency-window-seconds 1 --cpu-window-seconds 5 --minimum-load 0`.
+
+The paper (§5.1–5.2, Figures 6–7) does not specify the latency histogram window
+or cross-run averaging. The aggregation above is an explicit reproduction
+choice, not a claim about the paper's method. It reduces sampling noise but
+cannot remove differences from shared-core scheduling, antagonist behavior or
+the different load ramp.
+
+`--cpu-window-seconds` independently sets the CPU counter window in wall-clock
+seconds. For this Figure 6 run, five reference seconds correspond to
+`5 * 14.28084061371768 = 71.4042030685884` wall-clock seconds. This is a declared
+averaging choice, not a reconstruction of the paper's unspecified Figure 6
+window. CPU utilization remains work-thread CPU divided by nominal allocation;
+simulated capacity loss is not added to measured utilization. The throughput
+scale alone does not establish latency-distribution equivalence to the paper.
 
 The three Figure 6/7 YAML profiles use `allocation: auto` and `burst: auto`:
 these resolve to one quarter of the rounded quota and the rounded quota
@@ -289,8 +438,10 @@ The earlier implementation's 500 ms WRR polling could produce
 Figure 6 defaults to three independent seeded ramps, with fresh backend and
 client processes for each and one frozen work calibration. Use
 `--repeat-seeds 201 202 203` for explicit seeds, or `--repeats 1` for a single
-ramp. Summary/comparison rows retain repeat/seed identity. Each seed gets its
-own plot; `figure6.png` shows the first seed, not a concatenated or pooled run.
+ramp. Summary/comparison rows retain repeat/seed identity. By default,
+`figure6.png` shows the equal-weight mean of aligned per-seed percentiles with
+min-max shading, not pooled request quantiles. `--no-combine-seeds` restores
+the first-seed main plot and separate per-seed plots.
 
 ### One-command monitored Figure 6/7 batch
 

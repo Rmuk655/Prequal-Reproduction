@@ -173,6 +173,12 @@ TEST(write_csv_format) {
     recs[i].selection.selected_cache_rif = 1;
     recs[i].selection.selected_cache_age_us = 2000;
     recs[i].selection.selected_cache_age_upper_us = 2100;
+    recs[i].selection.wrr_selected_weight = 1.25;
+    recs[i].selection.wrr_selected_weight_share = .125;
+    recs[i].selection.wrr_weights_cv = .75;
+    recs[i].selection.wrr_telemetry_age_us = 2000;
+    recs[i].selection.wrr_weight_report_age_us = 3000;
+    recs[i].selection.wrr_static_fallback = 0;
   }
   std::string path = temp_path();
   REQUIRE(wg::write_csv(path, recs));
@@ -190,11 +196,14 @@ TEST(write_csv_format) {
                                "selected_probe_age_us,candidate_cache_rifs,candidate_cache_age_us,"
                                "candidate_cache_age_upper_us,selected_cache_rif,selected_cache_age_us,"
                                "selected_cache_age_upper_us,cache_fallback,"
-                               "selected_probe_uses,selected_probe_budget,pool_expired_total"));
+                               "selected_probe_uses,selected_probe_budget,pool_expired_total,"
+                               "wrr_selected_weight,wrr_selected_weight_share,wrr_weights_cv,"
+                               "wrr_telemetry_age_us,wrr_weight_report_age_us,wrr_static_fallback"));
   CHECK(lines[2].rfind("1,10,1,101,", 0) == 0);
   CHECK(lines[3].find(",1.5,2,") != std::string::npos);
   CHECK(lines[3].find(",300.0,1,0,10000") != std::string::npos);
   CHECK(lines[3].find(",3;1,1000;2000,1100;2100,1,2000,2100,0,1,2,7") != std::string::npos);
+  CHECK(lines[3].find(",1.250000,0.125000,0.750000,2000,3000,0") != std::string::npos);
 
   CHECK(!wg::write_csv("/nonexistent/dir/out.csv", recs));
 }

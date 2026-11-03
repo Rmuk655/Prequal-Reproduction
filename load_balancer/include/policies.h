@@ -68,6 +68,7 @@ namespace lb {
                        clock_utils::Duration recompute_interval = std::chrono::milliseconds(500));
     ~WrrPolicy() override;
     int select() override;
+    int select_observed(SelectionInfo* info) override;
     std::string name() const override { return "wrr"; }
 
     bool dynamic() const { return dynamic_; }
@@ -98,6 +99,7 @@ namespace lb {
     std::vector<double> static_weights_;
     std::vector<double> weights_;
     std::vector<double> current_;
+    std::vector<clock_utils::TimePoint> weight_reports_;
     struct Sample {
       wire::TelemetryResp previous;
       bool baseline = false;

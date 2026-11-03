@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from experiments import analyze_network, reproduce_scaled
+from experiments import analyze_network, live_antagonist_demo, network_monitor, reproduce_scaled
 from experiments import run_experiment as runner
 
 
@@ -18,6 +18,17 @@ class NetworkMonitorTests(unittest.TestCase):
                                 return_value=[[2*i, 2*i+1] for i in range(11)])
         topology.start()
         self.addCleanup(topology.stop)
+
+    def test_routing_rates_normalize_counts_and_include_zero_bins_in_median(self):
+        means, medians = analyze_network.routing_rates([
+            {"server": "0", "scheduled_us": str(t)}
+            for t in (100000, 200000, 2100000, 2200000, 3100000)
+        ], 0, 3.5, 2)
+        self.assertAlmostEqual(means[0], 5 / 3.5)
+        self.assertEqual(list(medians), [2, 0])
+        self.assertEqual(means[1], 0)
+        with self.assertRaisesRegex(ValueError, "outside fleet"):
+            analyze_network.routing_rates([{"server": "2", "scheduled_us": "100"}], 0, 1, 2)
 
     def test_captures_only_seventy_percent_inside_middle_post_warmup_window(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,6 +69,131 @@ class NetworkMonitorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "70%"):
             runner.run(args)
 
+    def test_post_warmup_capture_can_cover_more_than_middle_half(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            args = runner.options([
+                "--out", directory, "--servers", "100", "--auto-fit", "--server-cores", "8",
+                "--network-monitor-seconds", "14", "--network-monitor-window", "post-warmup",
+                "--warmup-seconds", "4", "--phase-seconds", "20",
+            ])
+            for i in range(args.client_processes):
+                (path / f"client-{i}.csv").write_text("nonempty\n")
+            processes = Mock()
+            processes.launch.return_value = (Mock(returncode=0), [])
+            start, _ = runner.execute_clients(
+                args, path, runner.experiment_placement(args), processes, "localhost:19000",
+                [{"start_s": 0, "end_s": 20, "qps": 50, "policy": "prequal", "load": .7}],
+                100, 201)
+            plan = json.loads(next(path.glob("*.plan.json")).read_text())
+            offset = (plan["start_monotonic_us"] - start) / 1e6
+            self.assertGreaterEqual(offset, 4)
+            self.assertLessEqual(offset + plan["seconds"], 20)
+
+    def test_capture_records_actual_paired_clock_anchors_not_planned_start(self):
+        child = Mock(returncode=0)
+        child.communicate.return_value = ("", "0 packets dropped by kernel")
+        with patch.object(network_monitor, "executable", return_value="tcpdump"), \
+                patch.object(network_monitor.subprocess, "Popen", return_value=child), \
+                patch.object(network_monitor.time, "monotonic_ns",
+                             side_effect=[1000000, 1004000, 2000000, 2004000]), \
+                patch.object(network_monitor.time, "time", side_effect=[1000., 1000.001]):
+            result = network_monitor.capture(Path("unused.pcap"), 1, 100, 19000, 2, "lo")
+        self.assertEqual(result["clock_anchor_monotonic_us"], 1002)
+        self.assertEqual(result["clock_anchor_bracket_us"], 4)
+        self.assertEqual(result["end_clock_anchor_monotonic_us"], 2002)
+
+    def test_antagonist_overlay_joins_packet_times_and_normalizes_partial_bins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            for backend, available in enumerate(((.1, .8, .8, .8, .8), (.8, .8, .1, .1, .1))):
+                with (path / f"server-{backend}.csv").open("w") as stream:
+                    writer = csv.writer(stream)
+                    writer.writerow(["elapsed_us", "available"])
+                    writer.writerows((i * 1000000, value) for i, value in enumerate(available))
+            query_path = path / "decoded.queries.csv"
+            with query_path.open("w") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(["epoch", "backend"])
+                writer.writerows([(1000.2, 0), (1000.3, 1), (1001.2, 0),
+                                  (1002.4, 1), (1003.4, 0)])
+            capture = {
+                "servers": 2, "policy": "prequal", "start_epoch": 1000., "seconds": 3.5,
+                "clock_anchor_epoch": 1000., "clock_anchor_monotonic_us": 1000000000,
+                "end_clock_anchor_epoch": 1003.5,
+                "end_clock_anchor_monotonic_us": 1003500000,
+            }
+            decoded = {"capture": capture, "capture_duration_s": 3.5,
+                       "query_events_csv": str(query_path)}
+            trial = {"path": directory, "server_starts_us": [1000000000, 1000000000]}
+            result = live_antagonist_demo.capacity_overlay(
+                {"antagonist_on_capacity": .1}, trial, decoded, 2)
+            self.assertEqual(result["report"]["queries"], 5)
+            self.assertEqual(result["report"]["queries_to_constrained_servers"], 2)
+            self.assertAlmostEqual(result["report"]["constrained_routing_ratio_to_uniform"], 2/1.75)
+            self.assertEqual(result["report"]["per_server"][0]["on_seconds"], 1)
+            self.assertAlmostEqual(result["qps"][0, 1], 1/1.5)
+            self.assertEqual(result["intervals"][1], [(2., 1.5)])
+            live_antagonist_demo.plot_overlays({"prequal": result, "wrr": result}, path, 2)
+            self.assertTrue((path / "antagonist-overlay.png").is_file())
+            self.assertEqual(json.loads((path / "antagonist-overlay.json").read_text())[
+                "prequal"]["queries"], 5)
+            capture["end_clock_anchor_epoch"] += .1
+            with self.assertRaisesRegex(ValueError, "clock mapping changed"):
+                live_antagonist_demo.capacity_overlay(
+                    {"antagonist_on_capacity": .1}, trial, decoded, 2)
+            del capture["clock_anchor_epoch"]
+            with self.assertRaisesRegex(ValueError, "no paired clock anchors"):
+                live_antagonist_demo.capacity_overlay(
+                    {"antagonist_on_capacity": .1}, trial, decoded, 2)
+
+    def test_live_demo_runs_policies_sequentially_with_one_shared_calibration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "demo"
+            args = live_antagonist_demo.options(["--out", str(output)])
+            calibration = {"nominal_qps": 500}
+            measured = []
+
+            def measure(cell, calibration):
+                measured.append(cell)
+                path = Path(cell.out) / "trial"
+                path.mkdir(parents=True)
+                (path / "network.capture.json").write_text(json.dumps({
+                    "capture_log": "0 packets dropped by kernel"}))
+                return {"trials": [{"path": str(path)}]}
+
+            with patch.object(live_antagonist_demo, "require_idle"), \
+                    patch.object(live_antagonist_demo.subprocess, "run"), \
+                    patch.object(runner, "check_cpu_quota"), \
+                    patch.object(runner, "calibrate", return_value=calibration) as calibrate, \
+                    patch.object(runner, "run", side_effect=measure) as run, \
+                    patch.object(analyze_network, "decode_capture",
+                                 return_value={"bad_frames": 0}) as decode, \
+                    patch.object(live_antagonist_demo, "capacity_overlay", return_value={}), \
+                    patch.object(live_antagonist_demo, "plot_overlays"):
+                live_antagonist_demo.run(args)
+            self.assertEqual(calibrate.call_count, 1)
+            self.assertEqual([cell.policies for cell in measured], [["prequal"], ["wrr"]])
+            self.assertEqual(measured[0].network_monitor_seconds, 30 * (7466.666666666667 / 500))
+            self.assertTrue(all(call.kwargs["calibration"] is calibration for call in run.call_args_list))
+            self.assertTrue(all(call.kwargs["query_events"] for call in decode.call_args_list))
+            self.assertEqual(json.loads((output / "demo.json").read_text())["status"], "complete")
+
+    def test_live_demo_refuses_active_experiment_before_creating_output(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "new-demo"
+            args = live_antagonist_demo.options(["--out", str(output)])
+            settings = live_antagonist_demo.demo_settings(args, output)
+            self.assertEqual(settings.policies, ["prequal", "wrr"])
+            self.assertEqual(settings.repeat_seeds, [3301])
+            self.assertEqual(settings.q_rif, .75)
+            self.assertEqual(settings.antagonist_pattern, "periodic")
+            with patch.object(live_antagonist_demo, "require_idle",
+                              side_effect=RuntimeError("experiment process 123 is active")):
+                with self.assertRaisesRegex(RuntimeError, "is active"):
+                    live_antagonist_demo.run(args)
+            self.assertFalse(output.exists())
+
     def test_batch_keeps_paper_cohorts_and_three_seeds_for_both_figures(self):
         args = reproduce_scaled.options(["--out", "unused", "--server-cores", "8"])
         for figure in ("6", "7"):
@@ -78,6 +214,74 @@ class NetworkMonitorTests(unittest.TestCase):
                 batch = reproduce_scaled.run(args)
             self.assertEqual(events, ["6", "7", "figure6", "figure7"])
             self.assertEqual(batch["status"], "complete")
+
+    def test_pool_diagnostics_use_absolute_consistent_axes_and_mark_missing_metrics(self):
+        import matplotlib.pyplot as plt
+        fields = ["policy", "scheduled_us", "dispatch_us", "server", "logical_client",
+                  "pool_occupancy", "selected_probe_age_us", "selected_cache_age_us",
+                  "selected_probe_uses", "pool_fallback", "pool_expired_total"]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "client-0.log").write_text(
+                "probes sent=3\nprobe_replies received=3 failed=0\n"
+                "telemetry sent=0 received=0 failed=0\n")
+            for policy in ("linear", "prequal", "least_loaded_cyclic", "wrr"):
+                with (path / "client-0.csv").open("w") as stream:
+                    writer = csv.DictWriter(stream, fieldnames=fields)
+                    writer.writeheader()
+                    writer.writerows([
+                        dict(zip(fields, [policy, t, t, 0, 0, 16, 100 if policy in
+                                          ("linear", "prequal") else -1, -1, 0, 0, 0]))
+                        for t in (1000000, 2000000)
+                    ])
+                trial = {"path": str(path), "seed": 1, "warmup_s": 0, "phases": [
+                    {"policy": policy, "load": .7, "start_s": 0, "end_s": 3}]}
+                with patch.object(plt, "close"), patch.object(plt.Figure, "savefig"):
+                    analyze_network.analyze_trial(trial, path, pool_size=16)
+                    figure = plt.gcf()
+                if policy in ("linear", "prequal"):
+                    ax = figure.axes[2]
+                    self.assertEqual(ax.get_ylim(), (0, 16.8))
+                    self.assertEqual(list(ax.get_yticks()), [0, 4, 8, 12, 16])
+                    self.assertFalse(ax.yaxis.get_major_formatter().get_useOffset())
+                    self.assertEqual(figure.axes[3].get_ylim(), (0, 1))
+                    self.assertEqual(figure.axes[4].get_ylim()[0], 0)
+                else:
+                    self.assertIn("not recorded" if policy == "wrr" else "no probe pool",
+                                  figure.axes[2].texts[0].get_text())
+                    self.assertTrue(figure.axes[1].texts)
+                plt.close(figure)
+
+    def test_wrr_diagnostics_plot_recorded_weights_and_used_report_age(self):
+        import matplotlib.pyplot as plt
+        rows = [{
+            "policy": "wrr", "scheduled_us": str(t), "dispatch_us": str(t),
+            "server": "0", "wrr_selected_weight": "1.5", "wrr_selected_weight_share": ".75",
+            "wrr_weights_cv": ".5", "wrr_weight_report_age_us": "200000",
+            "wrr_telemetry_age_us": "100000", "wrr_static_fallback": "0",
+        } for t in (1000000, 2000000)]
+        trial = {"seed": 1, "warmup_s": 0, "phases": [
+            {"policy": "wrr", "load": .7, "start_s": 0, "end_s": 3}]}
+        with tempfile.TemporaryDirectory() as directory:
+            trial["path"] = directory
+            path = Path(directory)
+            (path / "client-0.log").write_text(
+                "probes sent=0\nprobe_replies received=0 failed=0\n"
+                "telemetry sent=10 received=10 failed=0\n")
+            with (path / "client-0.csv").open("w") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            with patch.object(plt, "close"), patch.object(plt.Figure, "savefig"):
+                result = analyze_network.analyze_trial(trial, path)
+                figure = plt.gcf()
+        self.assertEqual(list(figure.axes[2].lines[0].get_ydata()), [1.5, 1.5])
+        self.assertEqual(list(figure.axes[3].lines[0].get_ydata()), [.5, .5])
+        phase = result["phases"][0]
+        self.assertTrue(phase["wrr_diagnostics_recorded"])
+        self.assertEqual(phase["selected_age_p50_ms"], 200)
+        self.assertEqual(phase["static_fallback_fraction"], 0)
+        plt.close(figure)
 
     @unittest.skipUnless(shutil.which("tshark"), "optional native TShark is not installed")
     def test_decoder_reassembles_all_rpc_types_and_handles_duplicate_segments_and_custom_ports(self):
@@ -112,12 +316,22 @@ class NetworkMonitorTests(unittest.TestCase):
                     stream.write(frame)
             result = analyze_network.decode_capture(
                 {"pcap": str(pcap), "first_port": 28000, "servers": 2,
-                 "policy": "prequal", "load": .7, "seed": 201}, path / "decoded")
+                 "policy": "prequal", "load": .7, "seed": 201}, path / "decoded", query_events=True)
             self.assertEqual(result["decoded_unique_rpc_counts"],
                              {name: 1 for name in analyze_network.NAMES.values()})
             self.assertEqual(result["bad_frames"], 0)
+            self.assertEqual(result["data_source"],
+                             "Lua-decoded packet capture only; no client CSV metrics")
+            self.assertIn(f"lua_script:{analyze_network.ROOT / 'metrics/prequal_rpc.lua'}",
+                          result["decoder_command"])
+            self.assertEqual(len(result["pcap_sha256"]), 64)
             with (path / "decoded.csv").open() as stream:
                 self.assertEqual({row["backend"] for row in csv.DictReader(stream)}, {"0"})
+            with (path / "decoded.queries.csv").open() as stream:
+                queries = list(csv.DictReader(stream))
+            self.assertEqual(len(queries), 1)
+            self.assertEqual(queries[0]["backend"], "0")
+            self.assertEqual(queries[0]["request_id"], "1")
 
 
 if __name__ == "__main__":

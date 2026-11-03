@@ -24,7 +24,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 RAMP_LOADS = [.75, .83, .93, 1.03, 1.14, 1.27, 1.41, 1.57, 1.74]
-SHARED_RAMP_LOADS = [.25, .35, .5, .65, .8, 1, 1.2, 1.4, 1.6]
+SHARED_RAMP_LOADS = [.25, .35, .5, .7, .8, 1, 1.2, 1.4, 1.6]
 POLICIES = [
     "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
     "yarp_po2c", "linear", "c3", "prequal",
@@ -480,10 +480,13 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             width = args.network_monitor_seconds
             begin = phase["start_s"] + args.warmup_seconds
             span = phase["end_s"] - begin
-            first = begin + .25 * span
-            last = begin + .75 * span - width
+            window = getattr(args, "network_monitor_window", "middle")
+            first = begin + (.25 * span if window == "middle" else 0)
+            last = begin + (.75 * span if window == "middle" else span) - width
             if last < first:
-                raise ValueError("network capture must fit in the middle half of the 70% measurement")
+                raise ValueError("network capture must fit in the "
+                                 f'{"middle half" if window == "middle" else "post-warmup window"} '
+                                 "of the 70% measurement")
             offset_s = random.Random(seed + index).uniform(first, last)
             path = directory / f'network-{phase["policy"]}-{index}.plan.json'
             write_manifest(path, {
@@ -745,9 +748,11 @@ def run(args, calibration=None):
             calibration["bootstrap_timing"] = bootstrap_scale
         args, timing = scaled_timings(requested, calibration["nominal_qps"])
         if args.network_monitor_seconds > 0 and (
-            (args.phase_seconds - args.warmup_seconds) / 2 < args.network_monitor_seconds
+            (args.phase_seconds - args.warmup_seconds) /
+            (2 if getattr(args, "network_monitor_window", "middle") == "middle" else 1)
+            < args.network_monitor_seconds
         ):
-            raise ValueError("network capture window exceeds the middle half of the post-warmup measurement")
+            raise ValueError("network capture window exceeds the selected post-warmup measurement window")
         manifest["timing"] = timing
         manifest["settings"] = {key: str(value) if isinstance(value, Path) else value
                                 for key, value in vars(args).items()}
@@ -855,6 +860,8 @@ def options(argv=None):
     parser.add_argument("--network-monitor-seconds", type=float, default=0,
                         help="bounded payload-only captures at 70%%, after warmup, on a spare core")
     parser.add_argument("--network-monitor-packets", type=int, default=100000)
+    parser.add_argument("--network-monitor-window", choices=("middle", "post-warmup"), default="middle",
+                        help="capture placement; middle preserves the normal diagnostic window")
     parser.add_argument("--workers", type=automatic_count,
                         help="workers per backend or auto (default: servers; share one core)")
     parser.add_argument("--slow-servers", type=int, default=0)

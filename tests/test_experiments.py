@@ -222,7 +222,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
 
     def test_auto_time_scale_uses_per_server_throughput_not_fleet_size(self):
         scales = []
-        for servers, qps in ((100, 500), (50, 250)):
+        for servers, qps in ((100, 500), (50, 250), (10, 50)):
             args = runner.options(["--out", "unused", "--figure", "7",
                                    "--servers", str(servers), "--auto-fit"])
             effective, timing = runner.scaled_timings(args, qps)
@@ -234,7 +234,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             self.assertEqual(effective.wrr_report_ms, 0)
             self.assertEqual(effective.yarp_poll_ms, 0)
             self.assertEqual(args.phase_seconds, 30)
-        self.assertAlmostEqual(scales[0], scales[1])
+        self.assertTrue(all(math.isclose(scale, scales[0]) for scale in scales))
         self.assertAlmostEqual(scales[0], (5600 / .75 / 100) / 5)
 
     def test_time_scaling_covers_idle_expiry_deadlines_antagonists_and_fixed_reports_once(self):

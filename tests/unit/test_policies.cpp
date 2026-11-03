@@ -300,6 +300,54 @@ TEST(round_robin_concurrent_exact_balance) {
 
 // ---------------------------------------------------------------- wrr
 
+TEST(wrr_diagnostics_preserve_static_choices_and_weight_shares) {
+  Fixture fx(3, {5, 1, 1}, false);
+  lb::WrrPolicy plain(fx.deps), observed(fx.deps);
+  for (int i = 0; i < 21; ++i) {
+    lb::SelectionInfo info;
+    const int chosen = observed.select_observed(&info);
+    CHECK_EQ(chosen, plain.select());
+    CHECK_NEAR(info.wrr_selected_weight, fx.servers[chosen].weight, 1e-9);
+    CHECK_NEAR(info.wrr_selected_weight_share, fx.servers[chosen].weight / 7, 1e-9);
+    CHECK(info.wrr_weights_cv > 0);
+    CHECK_EQ(info.wrr_telemetry_age_us, -1);
+    CHECK_EQ(info.wrr_static_fallback, -1);
+  }
+}
+
+TEST(wrr_diagnostics_distinguish_latest_telemetry_from_used_weight_report_and_fallback) {
+  Fixture fx(2);
+  lb::WrrPolicy initial(fx.deps, std::chrono::hours(1));
+  lb::SelectionInfo info;
+  initial.select_observed(&info);
+  CHECK_EQ(info.wrr_static_fallback, 1);
+  CHECK_EQ(info.wrr_weight_report_age_us, -1);
+  lb::WrrPolicy p(fx.deps, std::chrono::hours(1));
+  const auto now = clock_utils::now();
+  for (int i : {0, 1}) {
+    p.on_telemetry(i, {0, 0, 1, 0, 1000000}, now - std::chrono::seconds(1));
+    p.on_telemetry(i, {100, i ? 100000u : 10000u, 1000001, 0, 1000000},
+                   now - std::chrono::milliseconds(200));
+  }
+  p.recompute_weights(now);
+  p.on_telemetry(0, {200, 20000, 2000001, 0, 1000000},
+                 now - std::chrono::milliseconds(50));
+  CHECK_EQ(p.select_observed(&info), 0);
+  CHECK_EQ(info.wrr_static_fallback, 0);
+  CHECK(info.wrr_telemetry_age_us >= 50000);
+  CHECK(info.wrr_weight_report_age_us - info.wrr_telemetry_age_us == 150000);
+  CHECK_NEAR(info.wrr_selected_weight_share, 10. / 11, 1e-9);
+  CHECK_NEAR(info.wrr_weights_cv, 9. / 11, 1e-9);
+  p.on_telemetry(0, {300, 30000, 3000001, 0, 1000000}, now - std::chrono::seconds(5));
+  p.on_telemetry(1, {200, 200000, 2000001, 0, 1000000}, now - std::chrono::seconds(5));
+  p.recompute_weights(now);
+  p.select_observed(&info);
+  CHECK_EQ(info.wrr_static_fallback, 1);
+  CHECK_EQ(info.wrr_weight_report_age_us, -1);
+  CHECK(info.wrr_telemetry_age_us >= 5000000);
+  CHECK_NEAR(info.wrr_selected_weight_share, .5, 1e-9);
+}
+
 TEST(wrr_static_weights_exact_proportions) {
   Fixture fx(4, {1, 2, 3, 4}, /*wrr_dynamic=*/false);
   lb::WrrPolicy p(fx.deps);

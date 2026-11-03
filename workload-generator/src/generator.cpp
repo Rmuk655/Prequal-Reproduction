@@ -751,7 +751,9 @@ namespace wg {
            "selected_latency_us,selected_latency_stale,latency_rif_fallback,selected_probe_age_us,"
            "candidate_cache_rifs,candidate_cache_age_us,candidate_cache_age_upper_us,"
            "selected_cache_rif,selected_cache_age_us,selected_cache_age_upper_us,cache_fallback,"
-           "selected_probe_uses,selected_probe_budget,pool_expired_total\n";
+           "selected_probe_uses,selected_probe_budget,pool_expired_total,"
+           "wrr_selected_weight,wrr_selected_weight_share,wrr_weights_cv,"
+           "wrr_telemetry_age_us,wrr_weight_report_age_us,wrr_static_fallback\n";
     out << std::fixed << std::setprecision(1);
     for (const auto& r : records) {
       out << r.id << ',' << r.scheduled_us << ',' << r.server << ',' << r.cost << ','
@@ -787,6 +789,10 @@ namespace wg {
           << ',' << r.selection.selected_cache_age_upper_us
           << ',' << r.selection.cache_fallback << ',' << r.selection.pool.selected_probe_uses
           << ',' << r.selection.pool.selected_probe_budget << ',' << r.selection.pool.expired_total
+          << std::setprecision(6) << ',' << r.selection.wrr_selected_weight
+          << ',' << r.selection.wrr_selected_weight_share << ',' << r.selection.wrr_weights_cv
+          << ',' << r.selection.wrr_telemetry_age_us << ',' << r.selection.wrr_weight_report_age_us
+          << ',' << r.selection.wrr_static_fallback << std::setprecision(1)
           << '\n';
     }
     out.flush();

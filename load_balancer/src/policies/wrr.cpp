@@ -28,6 +28,7 @@ namespace lb {
     for (const auto& s : *servers_) static_weights_.push_back(std::max(s.weight, kMinWeight));
     weights_ = static_weights_;
     current_.assign(servers_->size(), 0.0);
+    weight_reports_.resize(servers_->size());
     samples_.resize(servers_->size());
     prev_ok_.assign(servers_->size(), 0);
     prev_err_.assign(servers_->size(), 0);
@@ -112,11 +113,13 @@ namespace lb {
       raw_sum += samples_[i].raw_weight;
       static_sum += static_weights_[i];
     }
-    for (size_t i = 0; i < samples_.size(); ++i)
+    for (size_t i = 0; i < samples_.size(); ++i) {
       weights_[i] = valid(samples_[i])
           ? (raw_sum > 0 ? std::max(kMinWeight, samples_[i].raw_weight * static_sum / raw_sum)
                          : kMinWeight)
           : static_weights_[i];
+      weight_reports_[i] = valid(samples_[i]) ? samples_[i].received : clock_utils::TimePoint{};
+    }
   }
 
   void WrrPolicy::recompute_latency_locked() {
@@ -147,19 +150,40 @@ namespace lb {
           : static_weights_[i];
   }
   int WrrPolicy::select() {
+    return select_observed(nullptr);
+  }
+  int WrrPolicy::select_observed(SelectionInfo* info) {
+    if (info) *info = {};
     const auto now = clock_utils::now();
     auto healthy = healthy_indices(*state_, now);
     if (healthy.empty()) return -1;
     std::lock_guard<std::mutex> lk(mu_);
     if (dynamic_ && now - last_recompute_ >= interval_) recompute_locked(now);
-    double total = 0;
+    double total = 0, squares = 0;
     int best = -1;
     for (int i : healthy) {
       current_[i] += weights_[i];
       total += weights_[i];
+      if (info) squares += weights_[i] * weights_[i];
       if (best < 0 || current_[i] > current_[best]) best = i;
     }
     current_[best] -= total;
+    if (info) {
+      info->wrr_selected_weight = weights_[best];
+      info->wrr_selected_weight_share = weights_[best] / total;
+      info->wrr_weights_cv = std::sqrt(std::max(0., healthy.size() * squares / (total * total) - 1));
+      if (dynamic_ && weight_mode_ == "cpu") {
+        const auto observed = clock_utils::now();
+        if (samples_[best].baseline)
+          info->wrr_telemetry_age_us = std::chrono::duration_cast<std::chrono::microseconds>(
+              observed - samples_[best].received).count();
+        const auto report = weight_reports_[best];
+        info->wrr_static_fallback = report == clock_utils::TimePoint{};
+        if (!info->wrr_static_fallback)
+          info->wrr_weight_report_age_us = std::chrono::duration_cast<std::chrono::microseconds>(
+              observed - report).count();
+      }
+    }
     return best;
   }
 }

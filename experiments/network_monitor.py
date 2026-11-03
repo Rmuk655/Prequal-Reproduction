@@ -33,7 +33,9 @@ def capture(path, seconds, packets, first_port, servers, device, check=False):
     )
     command = [executable(), "-p", "-i", device, "-nn", "-s", "0", "-B", "4096",
                "-c", str(packets), "-w", str(path), bpf]
+    before = time.monotonic_ns() // 1000
     began = time.time()
+    after = time.monotonic_ns() // 1000
     child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
     try:
         try:
@@ -52,7 +54,15 @@ def capture(path, seconds, packets, first_port, servers, device, check=False):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
-    return {"start_epoch": began, "end_epoch": time.time(), "command": command,
+    end_before = time.monotonic_ns() // 1000
+    ended = time.time()
+    end_after = time.monotonic_ns() // 1000
+    return {"start_epoch": began, "end_epoch": ended, "command": command,
+            "clock_anchor_epoch": began,
+            "clock_anchor_monotonic_us": (before + after) / 2,
+            "clock_anchor_bracket_us": after - before,
+            "end_clock_anchor_epoch": ended,
+            "end_clock_anchor_monotonic_us": (end_before + end_after) / 2,
             "capture_log": errors, "payload_packets_only": True,
             "limitation": "Sampled diagnostic traffic, not zero-overhead performance evidence"}
 

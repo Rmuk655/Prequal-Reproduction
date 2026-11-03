@@ -28,7 +28,7 @@ def figure_options(args, figure, output):
     if args.warmup_seconds is not None:
         command.extend(["--warmup-seconds", str(args.warmup_seconds)])
     if figure == "6":
-        command.extend(["--loads", ".25", ".35", ".5", ".7", ".8", "1", "1.2", "1.4", "1.6"])
+        command.extend(["--loads", *map(str, runner.SHARED_RAMP_LOADS)])
     return runner.options(command)
 
 

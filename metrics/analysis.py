@@ -1,6 +1,7 @@
 """Aggregate raw requests without hiding failures, and draw Figures 6 and 7."""
 
 import argparse
+from bisect import bisect_right
 import csv
 import json
 import math
@@ -148,29 +149,97 @@ def save_plot(figure, output, name):
     path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
 
 
-def plot_figure6(manifest, output, trial_index=0, plot_name="figure6"):
+def figure6_latency_windows(manifest, trial_indices, window_s):
+    """Aggregate requests within phases, then equally weight independent runs."""
+    if not math.isfinite(window_s) or window_s <= 0:
+        raise ValueError("latency window must be finite and positive")
+    phases = manifest["trials"][trial_indices[0]]["phases"]
+    starts = [p["start_s"] for p in phases]
+    repeats = []
+    for index in trial_indices:
+        trial = manifest["trials"][index]
+        if trial["phases"] != phases:
+            raise ValueError("combined Figure 6 runs must have identical phases")
+        bins = {}
+        for record in read_requests(trial["path"]):
+            time = int(record["scheduled_us"]) / 1e6
+            phase_index = bisect_right(starts, time) - 1
+            if phase_index < 0 or time >= phases[phase_index]["end_s"]:
+                raise ValueError("request scheduled outside Figure 6 phases")
+            phase = phases[phase_index]
+            if record.get("policy", phase["policy"]) != phase["policy"]:
+                raise ValueError("request policy does not match Figure 6 phase")
+            key = (phase_index, int((time - phase["start_s"]) / window_s))
+            bins.setdefault(key, []).append(record)
+        points = {}
+        for (phase_index, number), records in sorted(bins.items()):
+            phase = phases[phase_index]
+            start = phase["start_s"] + number * window_s
+            end = min(start + window_s, phase["end_s"])
+            points[(phase_index, number)] = {
+                "start_s": start, "end_s": end,
+                "policy": phase["policy"], "load": phase["load"],
+                **aggregate(records, end - start, manifest["deadline_us"]),
+            }
+        repeats.append(points)
+    if not repeats[0] or any(points.keys() != repeats[0].keys() for points in repeats):
+        raise ValueError("combined Figure 6 runs must cover the same latency windows")
+    result = []
+    for key, first in repeats[0].items():
+        rows = [points[key] for points in repeats]
+        point = {k: first[k] for k in ("start_s", "end_s", "policy", "load")}
+        point["repeats"] = len(rows)
+        point["requests"] = sum(row["requests"] for row in rows)
+        for metric in ("errors_per_s", *(name + "_us" for name in QUANTILES)):
+            values = [row[metric] for row in rows]
+            point[metric] = sum(values) / len(values)
+            point[metric + "_min"] = min(values)
+            point[metric + "_max"] = max(values)
+        for name in QUANTILES:
+            for flag in ("_timeout", "_censored"):
+                point[name + flag] = any(row[name + flag] for row in rows)
+        result.append(point)
+    return result
+
+
+def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
+                 combine_seeds=False, latency_window_s=1, reference_time=False,
+                 cpu_window_s=None, minimum_load=0):
     import matplotlib.pyplot as plt
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
 
-    fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
-    fig.subplots_adjust(left=.14, right=.88, top=.85, bottom=.11, hspace=.65)
     trial = manifest["trials"][trial_index]
-    records = read_requests(trial["path"])
-    bins = {}
-    for r in records:
-        bins.setdefault(int(r["scheduled_us"]) // 1_000_000, []).append(r)
-    times, points = [], []
-    for second, rows in sorted(bins.items()):
-        times.append(second + .5)
-        points.append(aggregate(rows, 1, manifest["deadline_us"]))
+    if not math.isfinite(minimum_load) or minimum_load < 0:
+        raise ValueError("minimum displayed load must be finite and nonnegative")
+    phases = [p for p in trial["phases"] if p["load"] >= minimum_load]
+    if not phases:
+        raise ValueError("no Figure 6 phases at the requested minimum load")
+    start_s, end_s = phases[0]["start_s"], phases[-1]["end_s"]
+    indices = list(range(len(manifest["trials"]))) if combine_seeds else [trial_index]
+    points = figure6_latency_windows(manifest, indices, latency_window_s)
+    points = [p for p in points if p["start_s"] >= start_s and p["end_s"] <= end_s]
+    factor = manifest.get("timing", {}).get("factor", 1) if reference_time else 1
+    times = [(p["start_s"] + p["end_s"] - 2 * start_s) / 2 / factor for p in points]
+    fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
+    fig.subplots_adjust(left=.14, right=.88, top=.82, bottom=.11, hspace=.65)
+    with (output / f"{plot_name}-latency-windows.csv").open("w") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(points[0]))
+        writer.writeheader()
+        writer.writerows(points)
     for name, color in zip(QUANTILES, ("#ff4444", "#66bb44", "#4488ff", "#aa44ff")):
         label = "p99.9" if name == "p999" else name
-        axes[0].plot(times, [p[name + "_us"] for p in points],
+        axes[0].plot(times, [p[name + "_us"] / factor for p in points],
                      label=label, color=color, linewidth=.8)
-    minimum = min(p["p50_us"] for p in points)
-    axes[0].set(yscale="log", ylim=(max(1, minimum * .8), manifest["deadline_us"] * 1.1),
-                ylabel="Latency (us)")
+        if combine_seeds:
+            axes[0].fill_between(
+                times, [p[name + "_us_min"] / factor for p in points],
+                [p[name + "_us_max"] / factor for p in points], color=color, alpha=.15,
+            )
+    minimum = min(p["p50_us"] / factor for p in points)
+    axes[0].set(yscale="log",
+                ylim=(max(1, minimum * .8), manifest["deadline_us"] / factor * 1.1),
+                ylabel="Latency (us; reference time)" if reference_time else "Latency (us)")
     axes[0].yaxis.set_major_locator(FixedLocator(
         [scale * 10 ** exponent for exponent in range(3, 12) for scale in (1, 2, 5)]
     ))
@@ -178,24 +247,39 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6"):
         lambda value, _: f"{value / 1e6:g}M" if value >= 1e6 else f"{value / 1000:g}k"
     ))
     axes[0].legend(ncol=4, loc="lower center", bbox_to_anchor=(.5, 1), frameon=False, fontsize=8)
-    axes[1].plot(times, [p["errors_per_s"] for p in points], color="#ff4444", linewidth=.8)
-    axes[1].set(ylabel="Errors / second")
+    axes[1].plot(times, [p["errors_per_s"] * factor for p in points],
+                 color="#ff4444", linewidth=.8)
+    if combine_seeds:
+        axes[1].fill_between(
+            times, [p["errors_per_s_min"] * factor for p in points],
+            [p["errors_per_s_max"] * factor for p in points], color="#ff4444", alpha=.15,
+        )
+    axes[1].set(ylabel="Errors / reference second" if reference_time else "Errors / second")
     axes[1].set_ylim(bottom=0)
     settings = manifest["settings"]
     shared = settings.get("servers_per_core", 1) > 1
-    window_s = 5 if shared else 1
-    samples = cpu_samples(trial, settings["allocation"], window_s=window_s)
+    window_s = cpu_window_s if cpu_window_s is not None else (5 if shared else 1)
+    samples = []
+    for index in indices:
+        samples.extend(cpu_samples(manifest["trials"][index], settings["allocation"],
+                                   window_s=window_s))
     if not samples:
         raise ValueError("no backend CPU samples")
-    duration = trial["phases"][-1]["end_s"]
+    samples = [(t, u) for t, u in samples
+               if t - window_s / 2 >= start_s - 1e-8
+               and t + window_s / 2 <= end_s + 1e-8]
+    if not samples:
+        raise ValueError("no complete CPU windows in the displayed Figure 6 range")
+    duration = (end_s - start_s) / factor
     # Keep the real burst range, even when it exceeds the paper's 250% axis.
     upper_cpu = max(250, math.ceil(max(u for _, u in samples) / 50) * 50)
     colors = LinearSegmentedColormap.from_list(
         "cpu_counts", ["#ffdd00", "#ff9900", "#ee3300", "#990000"]
     )
     heatmap = axes[2].hist2d(
-        [t for t, _ in samples], [u for _, u in samples],
-        bins=([i * window_s for i in range(math.ceil(duration / window_s) + 1)],
+        [(t - start_s) / factor for t, _ in samples], [u for _, u in samples],
+        bins=([i * window_s / factor
+               for i in range(math.ceil(duration * factor / window_s) + 1)],
               range(0, upper_cpu + 5, 5)),
         cmap=colors, cmin=1, vmin=0, rasterized=True,
     )
@@ -205,7 +289,8 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6"):
     bounds = axes[2].get_position()
     colorbar = fig.add_axes([bounds.x1 + .015, bounds.y0, .018, bounds.height])
     fig.colorbar(heatmap[3], cax=colorbar,
-                 label=f"Backend windows / bin ({window_s:g} s x 5% allocation)")
+                 label=f"Backend windows / bin ({window_s:.4g} s wall-clock x 5% allocation)")
+    colorbar.yaxis.label.set_size(8)
     with (output / f"{plot_name}-cpu-windows.csv").open("w") as stream:
         writer = csv.writer(stream)
         writer.writerow(["window_center_s", "cpu_percent_of_allocation"])
@@ -221,96 +306,141 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6"):
         ))
         ax.text(.5, -.28, caption, transform=ax.transAxes,
                 ha="center", fontfamily="serif", fontsize=13)
-    for phase in trial["phases"]:
+    for phase in phases:
         for ax in axes:
             if phase["policy"] == "wrr":
-                ax.axvspan(phase["start_s"], phase["end_s"], color="gray", alpha=.17, zorder=-1)
+                ax.axvspan((phase["start_s"] - start_s) / factor,
+                           (phase["end_s"] - start_s) / factor,
+                           color="gray", alpha=.17, zorder=-1)
         if phase["policy"] == "wrr":
             axes[0].text(
-                phase["end_s"],
+                (phase["end_s"] - start_s) / factor,
                 1.18, f'{phase["load"]:.0%}',
                 transform=axes[0].get_xaxis_transform(), fontsize=9,
                 ha="center", fontfamily="serif",
             )
-    above = next((p["start_s"] for p in trial["phases"] if p["load"] >= 1), None)
+    above = next((p["start_s"] for p in phases if p["load"] >= 1), None)
     if above is not None:
+        above = (above - start_s) / factor
         for ax in axes:
             ax.axvline(above, color="gray", linestyle="--", linewidth=2, alpha=.5)
-        axes[0].text(above / 2, 1.32, "Below Allocation", ha="center",
-                     transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
+        if above > 0:
+            axes[0].text(above / 2, 1.32, "Below Allocation", ha="center",
+                         transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
         axes[0].text((above + duration) / 2, 1.32, "Above Allocation", ha="center",
                      transform=axes[0].get_xaxis_transform(), fontfamily="serif", fontweight="bold")
-    title = "Scaled real-process measurements (gray: WRR; white: Prequal)"
-    if "seed" in trial:
+    title = (f'Figure 6: {phases[0]["load"]:.0%}-{phases[-1]["load"]:.0%} '
+             "(gray: WRR; white: Prequal)")
+    if combine_seeds:
+        title += f'; mean of {len(indices)} seeds; shading: min-max'
+    elif "seed" in trial:
         title += f'; seed {trial["seed"]}'
     if shared:
         title += (f'\nPer backend: allocation {100 * settings["allocation"]:g}% of one core; '
                   f'whole-process cap {100 * manifest["backend_cpu_quota"]:g}%')
     if "timing" in manifest:
-        title += f'\nTime-scaled variant: {manifest["timing"]["factor"]:.3g}x; actual wall-clock latency'
+        units = "reference time (wall-clock / scale)" if reference_time else "actual wall-clock latency"
+        title += f'\nTime-scaled variant: {manifest["timing"]["factor"]:.3g}x; {units}'
+    title += (f'\nLatency windows: {latency_window_s / factor:g} displayed s; '
+              f'CPU windows: {window_s / factor:g} displayed s')
     fig.suptitle(title, fontsize=10)
-    fig.text(.51, .02, "Elapsed time (mm:ss)", ha="center", fontsize=9)
+    clock = "Reference time" if reference_time else "Wall-clock time"
+    fig.text(.51, .02, f'{clock} since start of {phases[0]["load"]:.0%} step (mm:ss)',
+             ha="center", fontsize=9)
+    with (output / f"{plot_name}-plot-settings.json").open("w") as stream:
+        json.dump({
+            "reference_time": reference_time, "display_time_divisor": factor,
+            "combine_seeds": combine_seeds, "trial_indices": indices,
+            "latency_window_wall_s": latency_window_s, "cpu_window_wall_s": window_s,
+            "minimum_load": minimum_load, "display_start_wall_s": start_s,
+            "display_end_wall_s": end_s,
+            "omitted_loads": sorted({p["load"] for p in trial["phases"] if p not in phases}),
+            "csv_units": "wall-clock seconds and microseconds; CPU is percent of allocation",
+        }, stream, indent=2)
+        stream.write("\n")
     save_plot(fig, output, plot_name)
     plt.close(fig)
 
 
-def plot_figure7(summary, output, label="", display_scale=1):
+def plot_figure7(summary, output, label="", display_scale=1, reference_time=True,
+                 display_limit_ms=1000 / 3):
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
 
-    policies = ["round_robin", "random", *POLICIES[2:]]
-    labels = ["RoundRobin", "Random", "WeightedRR", "LeastLoaded", "LL-Po2C",
-              "YARP-Po2C", "Linear", "C3", "Prequal"]
-    colors = ["#990000", "#995000", "#ccaa00", "#339900", "#3366cc",
-              "#880088", "#666699", "#338888", "#888888"]
-    limit = 1250 * display_scale
-    fig, ax = plt.subplots(figsize=(7, 9))
-    fig.subplots_adjust(left=.16, right=.83, top=.89, bottom=.19)
-    for group, load in enumerate((.7, .9)):
-        for i, (policy, color) in enumerate(zip(policies, colors)):
+    if not math.isfinite(display_scale) or display_scale <= 0:
+        raise ValueError("Figure 7 display scale must be finite and positive")
+    if not math.isfinite(display_limit_ms) or display_limit_ms <= 0:
+        raise ValueError("Figure 7 display limit must be finite and positive")
+    styles = [
+        ("round_robin", "RoundRobin", "#990000"), ("random", "Random", "#995000"),
+        ("wrr", "WeightedRR", "#ccaa00"), ("least_loaded", "LeastLoaded", "#339900"),
+        ("least_loaded_cyclic", "LL-cyclic", "#339900"),
+        ("least_loaded_random", "LL-random", "#66aa44"),
+        ("ll_po2c", "LL-Po2C", "#3366cc"), ("yarp_po2c", "YARP-Po2C", "#880088"),
+        ("linear", "Linear", "#666699"), ("c3", "C3", "#338888"),
+        ("prequal", "Prequal", "#888888"),
+    ]
+    present = {row["policy"] for row in summary}
+    optional = {"least_loaded", "least_loaded_cyclic", "least_loaded_random"}
+    styles = [style for style in styles if style[0] not in optional or style[0] in present]
+    divisor = display_scale if reference_time else 1
+    limit = display_limit_ms
+    fig, axes = plt.subplots(2, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
+    for ax, load in zip(axes, (.7, .9)):
+        for i, (policy, _, color) in enumerate(styles):
             rows = [r for r in summary if r["policy"] == policy and abs(r["load"] - load) < 1e-6]
             if not rows:
                 raise ValueError(f"missing Figure 7 trial: {policy} at {load}")
             # Show each repeat's quantile, not a pooled distribution hiding variability.
-            p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1000
-            p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1000
-            y = group * 10 + i
+            p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1000 / divisor
+            p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1000 / divisor
+            y = i
             light = tuple(.75 + .25 * component for component in to_rgb(color))
             ax.barh(y, min(p99, limit), color=light, height=1, zorder=2)
             ax.barh(y, min(p90, limit), color=color, height=1, zorder=3)
+            tails = [r["p99_us"] / 1000 / divisor for r in rows]
+            ax.plot([min(min(tails), limit), min(max(tails), limit)], [y, y],
+                    color="black", linewidth=1, zorder=4)
             for name, value in (("p90", p90), ("p99", p99)):
                 text = f"{value:.0f}"
                 if any(r[name + "_timeout"] for r in rows):
                     text = "TO"
                 elif any(r[name + "_censored"] for r in rows):
                     text = "ERR"
-                inside = name == "p90" and value >= 60 * display_scale
-                x = (min(value, limit) - 12 * display_scale if inside
-                     else min(value, limit) + 10 * display_scale)
-                ax.text(x, y, text, va="center", ha="right" if inside else "left",
-                        color="white" if inside else "black", fontsize=9, fontweight="bold")
-    ax.set(xlim=(0, limit), ylim=(18.8, -.8),
-           xticks=[value * display_scale for value in range(200, 1250, 200)],
-           yticks=(4, 14), yticklabels=("70%", "90%"),
-           xlabel="Latency (ms)", ylabel="Load (% of allocation)")
-    ax.xaxis.set_label_position("top")
-    ax.xaxis.tick_top()
-    ax.grid(axis="x", linestyle=(0, (4, 4)), color="black", alpha=.6, zorder=0)
-    ax.spines[["right", "bottom"]].set_visible(False)
-    ax.tick_params(axis="y", length=0, labelsize=13)
-    ax.legend(handles=[Patch(color=c, label=n) for c, n in zip(colors, labels)],
-              loc="upper center", bbox_to_anchor=(.5, -.035), ncol=3, frameon=False,
-              columnspacing=.8, handlelength=1.5, fontsize=10)
-    fig.suptitle(label or "Scaled real-process measurements", fontsize=10)
-    fig.text(.5, .025, "Dark: p90; light: p99. Mean per-repeat percentiles.\n"
-             f"Bars truncate at {limit:g} ms; TO/ERR marks a censored repeat.",
-             ha="center", fontsize=9)
+                elif value > limit:
+                    text += ">"
+                at_limit = value >= .88 * limit
+                ax.annotate(
+                    text, (min(value, limit), y + (-.23 if name == "p90" else .23)),
+                    xytext=(-4 if at_limit else 4, 0), textcoords="offset points",
+                    va="center", ha="right" if at_limit else "left",
+                    color="black", fontsize=8, fontweight="bold",
+                )
+        failures = sum(r.get("failures", 0) for r in summary if r["load"] == load)
+        ax.set(xlim=(0, limit), ylim=(len(styles) - .2, -.8),
+               yticks=range(len(styles)), yticklabels=[s[1] for s in styles],
+               title=f"{load:.0%} load; {failures} request failures")
+        ax.grid(axis="x", alpha=.3, zorder=0)
+        ax.spines[["right", "top"]].set_visible(False)
+        ax.tick_params(axis="y", length=0)
+    axes[-1].set_xlabel(
+        f"Latency (ms; reference time = wall-clock / {display_scale:.3f})"
+        if reference_time else "Latency (ms)")
+    axes[0].legend(handles=[
+        Patch(color="#555555", label="p90"), Patch(color="#bbbbbb", label="p99"),
+        plt.Line2D([0], [0], color="black", label="p99 seed min-max (not a CI)"),
+    ], loc="lower right")
+    fig.suptitle((label or "Scaled real-process measurements") + "\n"
+                 f"Mean per-repeat percentiles. Bars truncate at {limit:g} ms (>); "
+                 "TO/ERR marks a censored repeat.", fontsize=10)
     save_plot(fig, output, "figure7")
     plt.close(fig)
 
 
-def analyze(manifest_path, plots=True, output=None):
+def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
+            latency_window_s=None, reference_time=None, cpu_window_s=None, minimum_load=None,
+            figure7_max_ms=1000 / 3):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
@@ -329,16 +459,30 @@ def analyze(manifest_path, plots=True, output=None):
     if not plots:
         return summary
     if manifest["figure"] == "6":
-        plot_figure6(manifest, output)
-        if len(manifest["trials"]) > 1:
+        scale = manifest.get("timing", {}).get("factor", 1)
+        combine_seeds = True if combine_seeds is None else combine_seeds
+        reference_time = True if reference_time is None else reference_time
+        latency_window_s = scale if latency_window_s is None else latency_window_s
+        cpu_window_s = 5 * scale if cpu_window_s is None else cpu_window_s
+        if minimum_load is None:
+            minimum_load = .5 if any(p["load"] >= .5 for p in manifest["trials"][0]["phases"]) else 0
+        plot_figure6(manifest, output, combine_seeds=combine_seeds,
+                     latency_window_s=latency_window_s, reference_time=reference_time,
+                     cpu_window_s=cpu_window_s, minimum_load=minimum_load)
+        if len(manifest["trials"]) > 1 and not combine_seeds:
             for index, trial in enumerate(manifest["trials"]):
-                plot_figure6(manifest, output, index, f'figure6-seed{trial["seed"]}')
+                plot_figure6(manifest, output, index, f'figure6-seed{trial["seed"]}',
+                             latency_window_s=latency_window_s, reference_time=reference_time,
+                             cpu_window_s=cpu_window_s, minimum_load=minimum_load)
     else:
+        reference_time = True if reference_time is None else reference_time
         factor = manifest.get("timing", {}).get("factor", 1)
         label = manifest["settings"].get("label", "")
         if "timing" in manifest:
-            label = (label + f"\nTime-scaled variant: {factor:.3g}x; actual wall-clock latency").strip()
-        plot_figure7(summary, output, label, factor)
+            units = "reference-time latency" if reference_time else "actual wall-clock latency"
+            label = (label + f"\nTime-scaled variant: {factor:.3g}x; {units}").strip()
+        plot_figure7(summary, output, label, factor, reference_time=reference_time,
+                     display_limit_ms=figure7_max_ms)
     return summary
 
 
@@ -346,5 +490,20 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest")
     parser.add_argument("--out", type=Path, help="new directory for analysis; preserve original plots")
+    parser.add_argument("--combine-seeds", action=argparse.BooleanOptionalAction, default=None,
+                        help="Figure 6: mean per-seed percentiles with min-max shading (default: on)")
+    parser.add_argument("--latency-window-seconds", type=float,
+                        help="Figure 6 wall-clock bin width (default: one reference second)")
+    parser.add_argument("--reference-time", action=argparse.BooleanOptionalAction, default=None,
+                        help="normalize time/latency (default: on for both figures)")
+    parser.add_argument("--figure7-max-ms", type=float, default=1000 / 3,
+                        help="Figure 7 axis maximum in displayed ms (default: 333.333)")
+    parser.add_argument("--cpu-window-seconds", type=float,
+                        help="Figure 6 wall-clock CPU window (default: five reference seconds)")
+    parser.add_argument("--minimum-load", type=float,
+                        help="Figure 6 display cutoff (default: .5 when present; 0 shows all lead-ins)")
     args = parser.parse_args()
-    analyze(args.manifest, output=args.out)
+    analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
+            latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
+            cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
+            figure7_max_ms=args.figure7_max_ms)

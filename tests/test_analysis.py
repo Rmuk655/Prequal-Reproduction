@@ -1,5 +1,6 @@
 import importlib.util
 import csv
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -34,18 +35,20 @@ class AnalysisTests(unittest.TestCase):
                 })
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(plt, "close"):
-                analysis.plot_figure7(rows, Path(directory))
+                analysis.plot_figure7(rows, Path(directory), reference_time=False,
+                                      display_limit_ms=1250)
                 figure = plt.gcf()
         ax = figure.axes[0]
-        self.assertEqual(ax.get_xlabel(), "Latency (ms)")
+        self.assertEqual(figure.axes[-1].get_xlabel(), "Latency (ms)")
         self.assertEqual(ax.get_xlim(), (0, 1250))
-        self.assertIn("2000", [text.get_text() for text in ax.texts])
+        self.assertIn("2000>", [text.get_text() for text in ax.texts])
         self.assertIn("TO", [text.get_text() for text in ax.texts])
         self.assertTrue(all(bar.get_width() <= 1250 for bar in ax.patches))
         plt.close(figure)
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(plt, "close"):
-                analysis.plot_figure7(rows, Path(directory), display_scale=8)
+                analysis.plot_figure7(rows, Path(directory), display_scale=8,
+                                      reference_time=False, display_limit_ms=10000)
                 scaled = plt.gcf()
         self.assertEqual(scaled.axes[0].get_xlim(), (0, 10000))
         self.assertIn("2000", [text.get_text() for text in scaled.axes[0].texts])
@@ -61,6 +64,98 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(result["p99_us"], 5_000_000)
         self.assertTrue(result["p99_censored"])
         self.assertEqual(result["errors_per_s"], 1)
+
+    def test_reference_chart_scales_values_and_keeps_labels_separate(self):
+        import matplotlib.pyplot as plt
+        rows = [{
+            "policy": policy, "load": load, "p90_us": 144000, "p99_us": 576000,
+            "p90_timeout": False, "p90_censored": False,
+            "p99_timeout": False, "p99_censored": False,
+        } for load in (.7, .9) for policy in analysis.POLICIES]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.plot_figure7(rows, Path(directory), display_scale=14.4,
+                                      reference_time=True)
+                figure = plt.gcf()
+        ax = figure.axes[0]
+        self.assertEqual(ax.get_xlim(), (0, 1000 / 3))
+        self.assertIn("reference time", figure.axes[-1].get_xlabel())
+        self.assertEqual({text.get_text() for text in ax.texts}, {"10", "40"})
+        self.assertAlmostEqual(ax.patches[0].get_width(), 40)
+        figure.canvas.draw()
+        bounds = [text.get_window_extent(figure.canvas.get_renderer()) for text in ax.texts]
+        self.assertFalse(any(a.overlaps(b) for i, a in enumerate(bounds) for b in bounds[i + 1:]))
+        plt.close(figure)
+
+    def test_figure7_defaults_show_tie_controls_and_seed_ranges(self):
+        import matplotlib.pyplot as plt
+        policies = [p for p in analysis.POLICIES if p != "least_loaded"] + [
+            "least_loaded_cyclic", "least_loaded_random"]
+        rows = [{
+            "policy": policy, "load": load, "p90_us": 144000, "p99_us": tail,
+            "p90_timeout": False, "p90_censored": False,
+            "p99_timeout": False, "p99_censored": False,
+        } for load in (.7, .9) for policy in policies for tail in (288000, 576000)]
+        manifest = {"figure": "7", "settings": {}, "timing": {"factor": 14.4},
+                    "deadline_us": 72000000, "trials": [{}]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            with patch.object(analysis, "summarize_trial", return_value=rows), \
+                 patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.analyze(path)
+                figure = plt.gcf()
+        self.assertEqual(len(figure.axes), 2)
+        for ax in figure.axes:
+            self.assertEqual(ax.get_xlim(), (0, 1000 / 3))
+            self.assertEqual(list(ax.lines[0].get_xdata()), [20, 40])
+            names = [tick.get_text() for tick in ax.get_yticklabels()]
+            self.assertIn("LL-random", names)
+            self.assertIn("LL-cyclic", names)
+            self.assertNotIn("LeastLoaded", names)
+            self.assertAlmostEqual(ax.patches[0].get_width(), 30)
+        self.assertIn("reference time", figure.axes[-1].get_xlabel())
+        plt.close(figure)
+
+    def test_latency_windows_align_phases_and_average_quantiles_not_requests(self):
+        phases = [
+            {"start_s": 0, "end_s": 2.5, "policy": "wrr", "load": .7},
+            {"start_s": 2.5, "end_s": 4.5, "policy": "prequal", "load": .7},
+        ]
+        def record(time, latency, policy="wrr", status="0"):
+            return {"scheduled_us": str(int(time * 1e6)), "latency_us": str(latency),
+                    "policy": policy, "status": status}
+        records = {
+            "a": [record(0, 100), record(1, 900), record(2.25, 100, status="2"),
+                  record(2.5, 200, "prequal")],
+            "b": [record(0, 500), record(2.25, 300), record(2.5, 400, "prequal")],
+        }
+        manifest = {"trials": [{"path": p, "phases": phases} for p in records],
+                    "deadline_us": 1000}
+        with patch.object(analysis, "read_requests", side_effect=lambda path: records[path]):
+            points = analysis.figure6_latency_windows(manifest, [0, 1], 2)
+        self.assertEqual([(p["start_s"], p["end_s"]) for p in points],
+                         [(0, 2), (2, 2.5), (2.5, 4.5)])
+        self.assertEqual(points[0]["p50_us"], 300)
+        self.assertEqual(points[0]["p99_us"], 700)
+        self.assertEqual(points[0]["p99_us_min"], 500)
+        self.assertEqual(points[0]["p99_us_max"], 900)
+        self.assertEqual(points[0]["requests"], 3)
+        self.assertEqual(points[1]["errors_per_s"], 1)
+        self.assertTrue(points[1]["p99_timeout"])
+        self.assertEqual(points[2]["policy"], "prequal")
+
+    def test_latency_windows_reject_invalid_width_or_missing_seed_windows(self):
+        manifest = {"trials": [{"path": p, "phases": [
+            {"start_s": 0, "end_s": 2, "policy": "wrr", "load": .7},
+        ]} for p in ("a", "b")], "deadline_us": 1000}
+        for width in (0, -1, float("nan")):
+            with self.assertRaises(ValueError):
+                analysis.figure6_latency_windows(manifest, [0, 1], width)
+        record = {"scheduled_us": "0", "latency_us": "100", "status": "0"}
+        with patch.object(analysis, "read_requests", side_effect=[[record], []]):
+            with self.assertRaisesRegex(ValueError, "same latency windows"):
+                analysis.figure6_latency_windows(manifest, [0, 1], 1)
 
     def test_non_timeout_failure_is_not_labelled_timeout(self):
         result = analysis.aggregate([{"status": "1", "latency_us": "100"}], 1)
@@ -174,6 +269,109 @@ class AnalysisTests(unittest.TestCase):
         self.assertEqual(figure.axes[0].get_ylim()[1], 44000000)
         self.assertIn("8x", figure._suptitle.get_text())
         plt.close(figure)
+
+    def test_combined_reference_plot_scales_time_latency_and_error_rate(self):
+        import matplotlib.pyplot as plt
+        phases = [{"start_s": 0, "end_s": 40, "policy": "wrr", "load": .7}]
+        manifest = {
+            "trials": [{"path": p, "phases": phases} for p in ("a", "b")],
+            "deadline_us": 40000000, "timing": {"factor": 8},
+            "settings": {"allocation": .25},
+        }
+        records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"},
+                   {"scheduled_us": "2000000", "latency_us": "40000000", "status": "2"}]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(analysis, "read_requests", return_value=records), \
+                 patch.object(analysis, "cpu_samples", return_value=[(20, 100)]) as cpu, \
+                 patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.plot_figure6(manifest, Path(directory), combine_seeds=True,
+                                      latency_window_s=8, reference_time=True, cpu_window_s=40)
+                figure = plt.gcf()
+                with (Path(directory) / "figure6-latency-windows.csv").open() as stream:
+                    windows = list(csv.DictReader(stream))
+        self.assertEqual(list(figure.axes[0].lines[0].get_xdata()), [.5])
+        self.assertEqual(cpu.call_count, 2)
+        for call in cpu.call_args_list:
+            self.assertEqual(call.kwargs["window_s"], 40)
+        self.assertIn("40 s wall-clock", figure.axes[3].get_ylabel())
+        self.assertEqual(list(figure.axes[0].lines[0].get_ydata()), [125])
+        self.assertEqual(list(figure.axes[1].lines[0].get_ydata()), [1])
+        self.assertEqual(figure.axes[0].get_xlim(), (0, 5))
+        self.assertIn("mean of 2 seeds", figure._suptitle.get_text())
+        self.assertEqual(float(windows[0]["p50_us"]), 1000)
+        self.assertEqual(windows[0]["p99_timeout"], "True")
+        plt.close(figure)
+
+    def test_figure6_defaults_follow_each_fleets_scale_and_preserve_lead_ins(self):
+        import matplotlib.pyplot as plt
+        for servers, factor in ((10, 1), (50, 3.5), (100, 14.28084061371768)):
+            with self.subTest(servers=servers), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                phases = [
+                    {"start_s": i * 30 * factor, "end_s": (i + 1) * 30 * factor,
+                     "policy": policy, "load": load}
+                    for i, (policy, load) in enumerate(
+                        (("wrr", .25), ("prequal", .25), ("wrr", .5), ("prequal", .5)))
+                ]
+                manifest = {
+                    "figure": "6", "trials": [
+                        {"path": str(root / str(seed)), "phases": phases, "seed": seed}
+                        for seed in (201, 202)
+                    ],
+                    "deadline_us": 5_000_000 * factor, "timing": {"factor": factor},
+                    "settings": {"allocation": .25, "servers": servers},
+                }
+                path = root / "manifest.json"
+                path.write_text(json.dumps(manifest))
+                records = [
+                    {"scheduled_us": str(round((p["start_s"] + .5 * factor) * 1e6)),
+                     "latency_us": str(1000 * factor), "policy": p["policy"], "status": "0"}
+                    for p in phases
+                ]
+                samples = [((62.5 + i * 5) * factor, 50) for i in range(12)]
+                with patch.object(analysis, "summarize_trial", return_value=[{"policy": "wrr"}]), \
+                     patch.object(analysis, "read_requests", return_value=records), \
+                     patch.object(analysis, "cpu_samples", return_value=samples) as cpu, \
+                     patch.object(analysis, "save_plot") as save, patch.object(plt, "close"):
+                    analysis.analyze(path)
+                    figure = plt.gcf()
+                settings = json.loads((root / "figure6-plot-settings.json").read_text())
+                self.assertEqual(settings["omitted_loads"], [.25])
+                self.assertEqual(settings["latency_window_wall_s"], factor)
+                self.assertEqual(settings["cpu_window_wall_s"], 5 * factor)
+                self.assertEqual(settings["display_start_wall_s"], 60 * factor)
+                self.assertTrue(settings["combine_seeds"])
+                self.assertTrue(settings["reference_time"])
+                self.assertEqual(cpu.call_count, 2)
+                for call in cpu.call_args_list:
+                    self.assertEqual(call.kwargs["window_s"], 5 * factor)
+                self.assertEqual(save.call_count, 1)
+                self.assertEqual(figure.axes[0].get_xlim(), (0, 60))
+                self.assertEqual(list(figure.axes[0].lines[0].get_ydata()), [1000, 1000])
+                self.assertEqual(figure.axes[0].get_yscale(), "log")
+                self.assertIn("mean of 2 seeds", figure._suptitle.get_text())
+                self.assertNotIn("25%", [text.get_text() for text in figure.axes[0].texts])
+                self.assertEqual(json.loads(path.read_text()), manifest)
+                plt.close(figure)
+
+    def test_figure6_explicit_plot_overrides_retain_full_wall_clock_view(self):
+        manifest = {
+            "figure": "6", "settings": {}, "timing": {"factor": 8}, "deadline_us": 40000000,
+            "trials": [{"path": "unused", "seed": 201, "phases": [
+                {"start_s": 0, "end_s": 80, "policy": "wrr", "load": .25},
+                {"start_s": 80, "end_s": 160, "policy": "prequal", "load": .5},
+            ]}],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            with patch.object(analysis, "summarize_trial", return_value=[{"policy": "wrr"}]), \
+                 patch.object(analysis, "plot_figure6") as plot:
+                analysis.analyze(path, combine_seeds=False, reference_time=False,
+                                 latency_window_s=2, cpu_window_s=10, minimum_load=0)
+        plot.assert_called_once_with(manifest, path.parent, combine_seeds=False,
+                                     latency_window_s=2, reference_time=False,
+                                     cpu_window_s=10, minimum_load=0)
 
 
 if __name__ == "__main__":

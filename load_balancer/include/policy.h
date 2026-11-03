@@ -50,6 +50,12 @@ namespace lb {
     int64_t selected_cache_age_us = -1;
     int64_t selected_cache_age_upper_us = -1;
     bool cache_fallback = false;
+    double wrr_selected_weight = -1;
+    double wrr_selected_weight_share = -1;
+    double wrr_weights_cv = -1;
+    int64_t wrr_telemetry_age_us = -1;
+    int64_t wrr_weight_report_age_us = -1;
+    int wrr_static_fallback = -1;
     PoolSelection pool;
   };
 
