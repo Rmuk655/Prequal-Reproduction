@@ -27,6 +27,68 @@ class RunnerTests(unittest.TestCase):
         topology.start()
         self.addCleanup(topology.stop)
 
+    def test_ci_fallback_is_explicit_and_preserves_strict_layouts(self):
+        for cores in ([[0]], [[0, 1], [2, 3]], [[0], [1], [2], [3]]):
+            with self.subTest(cores=cores), patch.object(runner, "physical_cores", return_value=cores):
+                args = runner.options([
+                    "--out", "unused", "--servers", "3", "--clients", "100",
+                    "--client-processes", "100", "--allow-shared-cores",
+                    "--allocation", ".019225", "--burst", ".0769", "--time-scale", "1",
+                ])
+                topology = runner.experiment_placement(args)
+                self.assertEqual(len(topology["server_cpus"]), 3)
+                self.assertEqual(args.client_processes, 100)
+                self.assertEqual(args.time_scale, "1")
+                if len(cores) < 4:
+                    self.assertTrue(topology["shared_core_fallback"])
+                    strict = runner.options(["--out", "unused", "--servers", "3"])
+                    with self.assertRaisesRegex(ValueError, "available physical cores"):
+                        runner.experiment_placement(strict)
+                else:
+                    self.assertFalse(topology.get("shared_core_fallback", False))
+                    self.assertFalse(set(topology["server_cpus"]) & set(topology["client_cpus"]))
+        for extra in (["--auto-fit"], ["--servers-per-core", "2"], ["--client-cores", "2"]):
+            with self.assertRaisesRegex(ValueError, "CI-only fallback"):
+                runner.options(["--out", "unused", "--allow-shared-cores", *extra])
+        with patch.object(runner, "physical_cores", return_value=[]):
+            args = runner.options(["--out", "unused", "--allow-shared-cores"])
+            with self.assertRaisesRegex(ValueError, "no CPUs"):
+                runner.experiment_placement(args)
+
+    def test_zero_arrival_streams_use_process_count_and_preserve_monitor_checks(self):
+        args = runner.options([
+            "--out", "unused", "--servers", "100", "--auto-fit", "--server-cores", "8",
+            "--network-monitor-seconds", "1", "--phase-seconds", "10",
+        ])
+        phases = [{"start_s": 0, "end_s": 10, "qps": 50, "policy": "prequal", "load": .7}]
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "client-0.csv").write_text("")
+            (path / "client-1.csv").write_text("scheduled_us,policy\n100000,prequal\n")
+            child = unittest.mock.Mock(returncode=0)
+            monitor = unittest.mock.Mock(returncode=0)
+            processes = unittest.mock.Mock()
+            processes.launch.side_effect = [(child, []), (child, []), (monitor, [])]
+            runner.execute_clients(args, path, runner.experiment_placement(args),
+                                   processes, "localhost:19000", phases, 100, 201)
+            monitor.wait.assert_called_once_with(timeout=10)
+            monitor.returncode = 1
+            processes.launch.side_effect = [(child, []), (child, []), (monitor, [])]
+            with self.assertRaisesRegex(RuntimeError, "network capture failed"):
+                runner.execute_clients(args, path, runner.experiment_placement(args),
+                                       processes, "localhost:19000", phases, 100, 201)
+            args.network_monitor_seconds = 0
+            (path / "client-1.csv").write_text("")
+            processes.launch.side_effect = [(child, []), (child, [])]
+            with self.assertRaisesRegex(RuntimeError, "all client generators"):
+                runner.execute_clients(args, path, runner.experiment_placement(args),
+                                       processes, "localhost:19000", phases, 100, 201)
+            (path / "client-1.csv").unlink()
+            processes.launch.side_effect = [(child, []), (child, [])]
+            with self.assertRaisesRegex(RuntimeError, "did not create"):
+                runner.execute_clients(args, path, runner.experiment_placement(args),
+                                       processes, "localhost:19000", phases, 100, 201)
+
     def test_detached_cli_restores_interrupt_and_termination_cleanup_handlers(self):
         script = """
 import runpy, signal, sys

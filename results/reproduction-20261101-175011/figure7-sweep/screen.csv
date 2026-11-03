@@ -1,0 +1,1 @@
+id,stage,policy,load,seed,status,clients,workers,pool_size,r_probe,r_remove,q_rif,linear_lambda,antagonist_multiplier,antagonist_on_ms,antagonist_off_ms,probe_max_age_ms,p90_us,p99_us,requests,failures,timeouts,dispatch_delay_p99_us,successful_mean_queue_us,client_cpu_seconds,client_wall_seconds,probes_sent

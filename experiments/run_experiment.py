@@ -114,6 +114,19 @@ def placement(servers, servers_per_core=1, client_cores=1):
 
 
 def experiment_placement(args):
+    cores = physical_cores()
+    if getattr(args, "allow_shared_cores", False) and len(cores) < (
+        math.ceil(args.servers / args.servers_per_core) + args.client_cores
+    ):
+        if not cores:
+            raise ValueError("no CPUs are available in the runner affinity mask")
+        return {
+            "server_cpus": [cores[i % len(cores)][0] for i in range(args.servers)],
+            "client_cpus": cores[-1][:2], "physical_cores": cores,
+            "clients_share_one_physical_core": True, "shared_core_fallback": True,
+            "available_physical_cores": len(cores), "exclusive_cores": False,
+            "servers_per_core": args.servers_per_core, "client_cores": args.client_cores,
+        }
     topology = placement(args.servers, args.servers_per_core, args.client_cores)
     if args.auto_fit:
         topology["client_cpus"] = topology["client_cpus"][:args.client_logical_cpus]
@@ -137,6 +150,11 @@ def backend_cpu_quota(args):
 
 
 def resolve_layout(args):
+    if getattr(args, "allow_shared_cores", False) and (
+        args.auto_fit or args.servers_per_core != 1 or args.client_cores not in (None, 1)
+    ):
+        raise ValueError("--allow-shared-cores is a CI-only fallback; do not combine it with "
+                         "--auto-fit, --servers-per-core or multiple client cores")
     if args.servers_per_core < 1 or (args.client_cores is not None and args.client_cores < 1):
         raise ValueError("servers-per-core and client-cores must be positive")
     if args.clients_per_cpu < 1:
@@ -147,6 +165,8 @@ def resolve_layout(args):
         raise ValueError("--auto-fit calculates packing; do not also set --servers-per-core")
     if args.servers is None:
         args.servers = (len(physical_cores()) - (args.client_cores or 1)) * args.servers_per_core
+        if getattr(args, "allow_shared_cores", False):
+            args.servers = max(3, args.servers)
     if args.servers < 3:
         raise ValueError("need at least three servers and one separate physical core for clients")
     if args.clients is None:
@@ -488,8 +508,16 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         if child.returncode != 0:
             raise RuntimeError(f"client {i} failed: inspect {directory}/client-{i}.log")
         path = directory / f"client-{i}.csv"
-        if not path.exists() or path.stat().st_size == 0:
-            raise RuntimeError(f"client {i} produced no records")
+        if not path.exists():
+            raise RuntimeError(f"client {i} did not create its metrics file")
+
+    # A finite Poisson stream may have zero arrivals; the aggregate must not.
+    nonempty_streams = sum(
+        1 for i in range(process_count)
+        if (directory / f"client-{i}.csv").stat().st_size > 0
+    )
+    if nonempty_streams == 0:
+        raise RuntimeError("all client generators produced empty metrics files")
     for monitor in monitors:
         monitor.wait(timeout=10)
         if monitor.returncode != 0:
@@ -656,6 +684,10 @@ def run(args, calibration=None):
     ):
         raise ValueError("scaled pool must be >=2, smaller than fleet, with a positive reuse denominator")
     topology = experiment_placement(args)
+    if topology.get("shared_core_fallback"):
+        print("Warning: CI shared-core fallback shares backend/client CPUs without per-backend "
+              "quotas; this is a functional test, not a performance reproduction.",
+              file=sys.stderr, flush=True)
     if args.network_monitor_seconds > 0:
         if not any(math.isclose(load, .7, abs_tol=1e-9) for load in args.loads):
             raise ValueError("network monitoring requires a 70% load phase")
@@ -683,7 +715,9 @@ def run(args, calibration=None):
         "topology": topology,
         "deadline_us": args.request_timeout_ms * 1000, "trials": [], "status": "calibrating",
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
-        "comparison": ("shared-core cgroup experiment, not independent machine isolation"
+        "comparison": ("CI shared-core fallback, not a performance reproduction"
+                       if topology.get("shared_core_fallback") else
+                       "shared-core cgroup experiment, not independent machine isolation"
                        if args.servers_per_core > 1 else
                        "scaled single-host experiment, not the paper's 100 independent machines"),
         "stationary_capacity_in_allocations": expected_capacity(args) / args.allocation,
@@ -805,6 +839,8 @@ def options(argv=None):
                         help="backends pinned to each core; >1 enforces whole-process cgroup quotas")
     parser.add_argument("--auto-fit", action="store_true",
                         help="fit requested servers into available cores after sizing client CPUs")
+    parser.add_argument("--allow-shared-cores", action="store_true",
+                        help="CI-only unisolated backend/client CPU sharing; not a performance reproduction")
     parser.add_argument("--server-cores", type=int,
                         help="backend physical-core budget for --auto-fit (default: all remaining)")
     parser.add_argument("--clients-per-cpu", type=int, default=50,

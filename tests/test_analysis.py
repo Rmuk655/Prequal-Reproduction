@@ -76,6 +76,26 @@ class AnalysisTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             analysis.aggregate([], 1)
 
+    def test_header_only_client_stream_is_valid_when_aggregate_has_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            empty = Path(directory) / "client-0.csv"
+            active = Path(directory) / "client-1.csv"
+            header = "scheduled_us,policy,status,latency_us\n"
+            empty.write_text(header)
+            active.write_text(header + "100000,wrr,0,250\n")
+            records = analysis.read_requests(directory)
+            self.assertEqual(len(records), 1)
+            self.assertEqual(records[0]["latency_us"], "250")
+
+    def test_all_header_only_client_streams_remain_an_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for i in range(3):
+                (Path(directory) / f"client-{i}.csv").write_text(
+                    "scheduled_us,policy,status,latency_us\n"
+                )
+            with self.assertRaisesRegex(ValueError, "no requests across client CSVs"):
+                analysis.read_requests(directory)
+
     def test_phase_uses_dispatch_policy_not_reply_time(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "client-0.csv"
