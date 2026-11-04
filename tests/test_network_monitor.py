@@ -195,7 +195,8 @@ class NetworkMonitorTests(unittest.TestCase):
             self.assertFalse(output.exists())
 
     def test_batch_keeps_paper_cohorts_and_three_seeds_for_both_figures(self):
-        args = reproduce_scaled.options(["--out", "unused", "--server-cores", "8"])
+        args = reproduce_scaled.options(["--out", "unused", "--server-cores", "8",
+                                         "--client-exit-grace-seconds", "900"])
         for figure in ("6", "7"):
             options = reproduce_scaled.figure_options(args, figure, Path("unused") / figure)
             self.assertEqual((options.servers, options.clients, options.slow_servers), (100, 100, 0))
@@ -206,6 +207,7 @@ class NetworkMonitorTests(unittest.TestCase):
             self.assertEqual((options.wrr_report_ms, options.yarp_poll_ms), (0, 0))
             self.assertIn(.7, options.loads)
             self.assertEqual(options.warmup_seconds, 10 if figure == "6" else 5)
+            self.assertEqual(options.client_exit_grace_seconds, 900)
         events = []
         with tempfile.TemporaryDirectory() as directory:
             args.out = Path(directory) / "batch"

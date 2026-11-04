@@ -27,6 +27,8 @@ def figure_options(args, figure, output):
         command.extend(["--server-cores", str(args.server_cores)])
     if args.warmup_seconds is not None:
         command.extend(["--warmup-seconds", str(args.warmup_seconds)])
+    if args.client_exit_grace_seconds is not None:
+        command.extend(["--client-exit-grace-seconds", str(args.client_exit_grace_seconds)])
     if figure == "6":
         command.extend(["--loads", *map(str, runner.SHARED_RAMP_LOADS)])
     return runner.options(command)
@@ -79,6 +81,9 @@ def options(argv=None):
     parser.add_argument("--phase-seconds", type=float, default=30)
     parser.add_argument("--warmup-seconds", type=float)
     parser.add_argument("--calibration-seconds", type=float, default=20)
+    parser.add_argument("--client-exit-grace-seconds", type=float,
+                        help="extra wall seconds beyond each client schedule/request drain; "
+                             "default max(120s, 5%% of scheduled duration)")
     parser.add_argument("--capture-seconds", type=float, default=30)
     parser.add_argument("--capture-packets", type=int, default=100000)
     args = parser.parse_args(argv)

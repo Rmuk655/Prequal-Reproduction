@@ -16,6 +16,20 @@ Use `python -m metrics.analysis MANIFEST --figure7-max-ms 5000` for a full-range
 reference-time chart, or `--no-reference-time` for wall-clock milliseconds.
 These display defaults do not change experiment timing or Figure 6.
 
+Client execution has a separate process watchdog: scheduled duration plus one
+request-timeout interval for drain, then an exit grace of
+`max(120 wall seconds, 5% of scheduled duration)`. Override the grace with
+`--client-exit-grace-seconds 900` in either `run_experiment` or
+`reproduce_scaled`. This allowance is not reference-time-scaled and does not
+change arrivals, per-request deadlines, measured latency or phase boundaries.
+It accommodates delayed completion/output/shutdown, not unlimited hangs.
+Each trial records its budget in `client-execution.json`; a watchdog failure
+saves client PIDs, exit status, CSV sizes, log tails and Linux process status
+in `client-timeout.json` before cleanup. Inspect these before increasing the
+allowance: more time cannot fix a deadlock or restore missing requests.
+For WSL, prefer the Linux filesystem (for example `~/Prequal-Reproduction`)
+over `/mnt/c` for large experiment outputs, and prevent host sleep during runs.
+
 The hosted-runner workflow retains `--allow-shared-cores` as an explicit
 functional-test fallback when separate backend/client cores are unavailable.
 It preserves 100 generator processes with `--client-processes 100` and uses

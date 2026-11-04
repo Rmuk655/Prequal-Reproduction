@@ -2,6 +2,7 @@ import importlib.util
 import csv
 import json
 import math
+import os
 from pathlib import Path
 import socket
 import struct
@@ -26,6 +27,47 @@ class RunnerTests(unittest.TestCase):
                                 return_value=[[2 * i, 2 * i + 1] for i in range(11)])
         topology.start()
         self.addCleanup(topology.stop)
+
+    def test_client_exit_grace_is_duration_aware_and_not_reference_scaled(self):
+        args = runner.options(["--out", "unused"])
+        self.assertEqual(runner.client_exit_grace(args, 30), 120)
+        self.assertEqual(runner.client_exit_grace(args, 10000), 500)
+        args = runner.options(["--out", "unused", "--time-scale", "8",
+                               "--client-exit-grace-seconds", "900"])
+        effective, _ = runner.scaled_timings(args, 100)
+        self.assertEqual(runner.client_exit_grace(effective, 10000), 900)
+        self.assertEqual(effective.request_timeout_ms, 8 * args.request_timeout_ms)
+        for value in (-1, float("nan"), float("inf")):
+            args.client_exit_grace_seconds = value
+            with self.assertRaisesRegex(ValueError, "finite and nonnegative"):
+                runner.client_exit_grace(args, 30)
+
+    def test_client_timeout_preserves_budget_and_diagnostics_before_cleanup(self):
+        args = runner.options(["--out", "unused", "--clients", "1",
+                               "--client-exit-grace-seconds", "900"])
+        phases = [{"start_s": 0, "end_s": 10000, "qps": 50, "policy": "wrr", "load": .7}]
+        child = unittest.mock.Mock(pid=os.getpid(), args=["generator"])
+        child.wait.side_effect = subprocess.TimeoutExpired(["generator"], 1)
+        child.poll.return_value = None
+        processes = unittest.mock.Mock()
+        processes.launch.return_value = (child, [])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "client-0.log").write_text("generator startup\n")
+            (path / "client-0.csv").write_text("partial output")
+            with patch.object(runner.time, "monotonic_ns", return_value=100_000_000_000), \
+                    patch.object(runner.time, "monotonic", return_value=101.):
+                with self.assertRaisesRegex(RuntimeError, "client-timeout.json"):
+                    runner.execute_clients(args, path, {"client_cpus": [0]},
+                                           processes, "localhost:19000", phases, 100, 201)
+            diagnostic = json.loads((path / "client-timeout.json").read_text())
+            budget = json.loads((path / "client-execution.json").read_text())
+        self.assertEqual(budget["deadline_monotonic_s"], 102 + 10000 + 5 + 900)
+        child.wait.assert_called_once_with(timeout=10906)
+        self.assertEqual(diagnostic["clients"][0]["csv_bytes"], len("partial output"))
+        self.assertEqual(diagnostic["clients"][0]["log_tail"], "generator startup\n")
+        self.assertIsNone(diagnostic["clients"][0]["returncode"])
+        child.terminate.assert_not_called()
 
     def test_ci_fallback_is_explicit_and_preserves_strict_layouts(self):
         for cores in ([[0]], [[0, 1], [2, 3]], [[0], [1], [2], [3]]):

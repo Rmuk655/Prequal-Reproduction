@@ -431,7 +431,41 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
     return ",".join(endpoints), starts, commands
 
 
+def client_exit_grace(args, duration):
+    grace = getattr(args, "client_exit_grace_seconds", None)
+    if grace is None:
+        return max(120., .05 * duration)
+    if not math.isfinite(grace) or grace < 0:
+        raise ValueError("client-exit-grace-seconds must be finite and nonnegative")
+    return grace
+
+
+def save_client_timeout(directory, clients, budget):
+    diagnostic = {**budget, "observed_monotonic_s": time.monotonic(), "clients": []}
+    for i, child in enumerate(clients):
+        csv_path = directory / f"client-{i}.csv"
+        log_path = directory / f"client-{i}.log"
+        item = {"client": i, "pid": child.pid, "returncode": child.poll(),
+                "csv_bytes": csv_path.stat().st_size if csv_path.exists() else None}
+        if log_path.exists():
+            with log_path.open("rb") as stream:
+                stream.seek(max(0, log_path.stat().st_size - 8192))
+                item["log_tail"] = stream.read().decode(errors="replace")
+        for name in ("status", "wchan"):
+            path = Path(f"/proc/{child.pid}/{name}")
+            try:
+                item[name] = path.read_text()
+            except OSError as error:
+                item[name] = f"unavailable: {error}"
+        diagnostic["clients"].append(item)
+    path = directory / "client-timeout.json"
+    write_manifest(path, diagnostic)
+    return path
+
+
 def execute_clients(args, directory, topology, processes, endpoints, phases, alpha_us, seed):
+    duration = phases[-1]["end_s"]
+    grace = client_exit_grace(args, duration)
     start_us = time.monotonic_ns() // 1000 + 2_000_000
     schedule = ",".join(f'{p["start_s"]:.6f}:{p["policy"]}' for p in phases)
     clients, commands = [], []
@@ -502,12 +536,31 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
             )
             monitors.append(child)
             commands.append(actual)
-    finish_by = time.monotonic() + phases[-1]["end_s"] + args.request_timeout_ms / 1000 + 25
+    budget = {
+        "scheduled_start_monotonic_s": start_us / 1e6,
+        "scheduled_duration_s": duration,
+        "request_drain_s": args.request_timeout_ms / 1000,
+        "client_exit_grace_s": grace,
+    }
+    finish_by = start_us / 1e6 + duration + budget["request_drain_s"] + grace
+    budget["deadline_monotonic_s"] = finish_by
+    write_manifest(directory / "client-execution.json", budget)
+    print(f"Client budget: {duration:.1f}s scheduled + "
+          f'{budget["request_drain_s"]:.1f}s request drain + {grace:.1f}s exit grace '
+          "(wall time; request deadlines unchanged)", flush=True)
     for i, child in enumerate(clients):
         remaining = finish_by - time.monotonic()
-        if remaining <= 0:
-            raise RuntimeError("client experiment exceeded its bounded execution time")
-        child.wait(timeout=remaining)
+        try:
+            if remaining <= 0 and child.poll() is None:
+                raise subprocess.TimeoutExpired(child.args, 0)
+            child.wait(timeout=max(0, remaining))
+        except subprocess.TimeoutExpired as error:
+            diagnostic = save_client_timeout(directory, clients, budget)
+            raise RuntimeError(
+                f"client {i} exceeded the process execution budget; diagnostics: {diagnostic}. "
+                "Inspect client logs and CSV status before increasing --client-exit-grace-seconds; "
+                "this can indicate delayed dispatch, drain, output writing or shutdown."
+            ) from error
         if child.returncode != 0:
             raise RuntimeError(f"client {i} failed: inspect {directory}/client-{i}.log")
         path = directory / f"client-{i}.csv"
@@ -612,6 +665,7 @@ def run(args, calibration=None):
     )
     if not all(math.isfinite(value) for value in numbers):
         raise ValueError("experiment numbers must be finite")
+    client_exit_grace(args, 0)
     if not math.isfinite(args.network_monitor_seconds) or args.network_monitor_seconds < 0:
         raise ValueError("network-monitor-seconds must be finite and nonnegative")
     if args.network_monitor_packets < 1:
@@ -891,6 +945,9 @@ def options(argv=None):
                         help="reference fleet QPS at 100%% allocation (default Figure 6 estimate 7466.67)")
     parser.add_argument("--paper-servers", type=int, default=100)
     parser.add_argument("--request-timeout-ms", type=int, default=5000)
+    parser.add_argument("--client-exit-grace-seconds", type=float,
+                        help="extra wall seconds for client exit beyond schedule/request drain; "
+                             "default max(120s, 5%% of scheduled duration); never reference-scaled")
     parser.add_argument("--probe-timeout-ms", type=int, default=200)
     parser.add_argument("--idle-probe-ms", type=int, default=100)
     parser.add_argument("--pool-size", type=automatic_count,
