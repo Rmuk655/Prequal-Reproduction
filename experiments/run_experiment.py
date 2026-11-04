@@ -298,8 +298,10 @@ def write_manifest(path, manifest):
 
 
 class Processes:
-    def __init__(self):
+    def __init__(self, client_shutdown_seconds=300):
         self.children = []
+        self.client_children = []
+        self.client_shutdown_seconds = client_shutdown_seconds
         self.logs = []
         self.units = []
 
@@ -313,6 +315,8 @@ class Processes:
             command = [*quota_command(unit, cpu_quota), *command]
         child = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT)
         self.children.append(child)
+        if Path(args[0]).name == "workload_generator":
+            self.client_children.append(child)
         return child, command
 
     def quota_snapshot(self, unit, quota):
@@ -333,7 +337,24 @@ class Processes:
                 "sample_monotonic_us": time.monotonic_ns() // 1000,
                 "affinity": {str(pid): sorted(os.sched_getaffinity(pid)) for pid in pids}}
 
+    def stop_children(self, children, seconds):
+        # Only children launched by this experiment are ever signalled.
+        for child in children:
+            if child.poll() is None:
+                child.terminate()
+        deadline = time.monotonic() + seconds
+        for child in children:
+            try:
+                child.wait(timeout=max(0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                print(f"Warning: child PID {child.pid} did not exit within {seconds:.1f}s "
+                      "after SIGTERM; sending SIGKILL. Check client CSV .tmp files.",
+                      file=sys.stderr, flush=True)
+                child.kill()
+                child.wait(timeout=5)
+
     def close(self):
+        self.stop_children(self.client_children, self.client_shutdown_seconds)
         error = None
         for unit, log, quota in self.units:
             try:
@@ -354,17 +375,7 @@ class Processes:
                     )
                 except (OSError, subprocess.SubprocessError) as kill_failure:
                     error = kill_failure
-        # Only children launched by this experiment are ever signalled.
-        for child in self.children:
-            if child.poll() is None:
-                child.terminate()
-        deadline = time.monotonic() + 10
-        for child in self.children:
-            try:
-                child.wait(timeout=max(0, deadline - time.monotonic()))
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.wait(timeout=5)
+        self.stop_children([child for child in self.children if child not in self.client_children], 10)
         for stream in self.logs:
             stream.close()
         if error is not None:
@@ -373,8 +384,14 @@ class Processes:
     def __enter__(self):
         return self
 
-    def __exit__(self, *_):
-        self.close()
+    def __exit__(self, exception_type, exception, traceback):
+        try:
+            self.close()
+        except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+            if exception is None:
+                raise
+            print(f"Warning: experiment cleanup also failed: {error}",
+                  file=sys.stderr, flush=True)
 
 
 def start_servers(args, directory, topology, processes, antagonist=True, seed=None):
@@ -446,7 +463,9 @@ def save_client_timeout(directory, clients, budget):
         csv_path = directory / f"client-{i}.csv"
         log_path = directory / f"client-{i}.log"
         item = {"client": i, "pid": child.pid, "returncode": child.poll(),
-                "csv_bytes": csv_path.stat().st_size if csv_path.exists() else None}
+                "csv_bytes": csv_path.stat().st_size if csv_path.exists() else None,
+                "csv_tmp_bytes": csv_path.with_suffix(".csv.tmp").stat().st_size
+                if csv_path.with_suffix(".csv.tmp").exists() else None}
         if log_path.exists():
             with log_path.open("rb") as stream:
                 stream.seek(max(0, log_path.stat().st_size - 8192))
@@ -589,7 +608,9 @@ def calibrate(args, output, topology):
     nominal_qps = args.servers * args.allocation * 1e6 / mean_cost
     phases = [{"start_s": 0, "end_s": args.calibration_seconds, "policy": "round_robin",
                "load": args.calibration_load, "qps": nominal_qps * args.calibration_load}]
-    with Processes() as processes:
+    with Processes(client_shutdown_seconds=max(
+        300., args.request_timeout_ms / 1000 + client_exit_grace(args, phases[-1]["end_s"])
+    )) as processes:
         endpoints, starts, server_commands = start_servers(args, directory, topology, processes, antagonist=False)
         start, client_commands = execute_clients(
             args, directory, topology, processes, endpoints, phases, args.cost_mean, args.seed
@@ -635,7 +656,9 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
     directory = output / name
     directory.mkdir()
     seed = args.repeat_seeds[repeat] if args.repeat_seeds else args.seed + repeat * 104729
-    with Processes() as processes:
+    with Processes(client_shutdown_seconds=max(
+        300., args.request_timeout_ms / 1000 + client_exit_grace(args, phases[-1]["end_s"])
+    )) as processes:
         endpoints, starts, server_commands = start_servers(args, directory, topology, processes, seed=seed)
         cpu_before = resource.getrusage(resource.RUSAGE_CHILDREN)
         wall_before = time.monotonic()

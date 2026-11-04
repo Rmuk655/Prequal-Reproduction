@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cmath>
 #include <condition_variable>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <fstream>
@@ -216,6 +217,7 @@ namespace wg {
       // achieved_qps is measured over the arrival phase only: the drain below
       // can add up to request_timeout for one stuck request.
       TimePoint dispatch_end = Clock::now();
+      std::cerr << "workload_generator: arrival phase done; draining requests" << std::endl;
 
       // Drain: the I/O thread exits once every outstanding request has been
       // answered, failed or timed out.
@@ -238,6 +240,8 @@ namespace wg {
 
       if (err) std::rethrow_exception(err);
 
+      std::cerr << "workload_generator: drain done (" << records_.size()
+                << " rows); computing summary" << std::endl;
       Summary s = summarize(records_, seconds_between(start, dispatch_end));
       s.wall_s = seconds_between(start, end);
       for (const auto* router : routers_) s.probes_sent += router->probe_stats().sent;
@@ -699,8 +703,13 @@ namespace wg {
       Run r(cfg_, routers_, transport_, records_, stop_);
       s = r.execute();
     }
-    if (!cfg_.out_csv.empty() && !write_csv(cfg_.out_csv, records_)) {
-      throw std::runtime_error("workload_generator: failed to write " + cfg_.out_csv);
+    if (!cfg_.out_csv.empty()) {
+      std::cerr << "workload_generator: writing CSV (" << records_.size()
+                << " rows) to " << cfg_.out_csv << std::endl;
+      if (!write_csv(cfg_.out_csv, records_)) {
+        throw std::runtime_error("workload_generator: failed to write " + cfg_.out_csv);
+      }
+      std::cerr << "workload_generator: CSV written: " << cfg_.out_csv << std::endl;
     }
     return s;
   }
@@ -742,8 +751,12 @@ namespace wg {
   }
 
   bool write_csv(const std::string& path, const std::vector<RequestRecord>& records) {
-    std::ofstream out(path);
-    if (!out) return false;
+    const std::string temporary = path + ".tmp";
+    std::ofstream out(temporary);
+    if (!out) {
+      std::cerr << "workload_generator: cannot open temporary CSV " << temporary << std::endl;
+      return false;
+    }
     out << "id,scheduled_us,server,cost,latency_us,status,policy,dispatch_us,rpc_us,"
            "server_latency_us,service_time_us,rif_at_admission,logical_client,"
            "local_rif,minimum_ties,previous_server,candidate_counts,"
@@ -795,8 +808,19 @@ namespace wg {
           << ',' << r.selection.wrr_static_fallback << std::setprecision(1)
           << '\n';
     }
-    out.flush();
-    return static_cast<bool>(out);
+    out.close();
+    if (!out) {
+      std::cerr << "workload_generator: CSV write/close failed; incomplete output retained at "
+                << temporary << std::endl;
+      return false;
+    }
+    if (std::rename(temporary.c_str(), path.c_str()) != 0) {
+      std::cerr << "workload_generator: cannot publish CSV " << path << ": "
+                << std::strerror(errno) << "; temporary output retained at "
+                << temporary << std::endl;
+      return false;
+    }
+    return true;
   }
 
   void print_summary(std::ostream& os, const Summary& s) {

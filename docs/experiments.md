@@ -27,8 +27,26 @@ Each trial records its budget in `client-execution.json`; a watchdog failure
 saves client PIDs, exit status, CSV sizes, log tails and Linux process status
 in `client-timeout.json` before cleanup. Inspect these before increasing the
 allowance: more time cannot fix a deadlock or restore missing requests.
+Timeout diagnostics include both published CSV and in-progress `.csv.tmp`
+sizes. During cleanup, generator processes receive SIGTERM first while
+backends remain available for drain. They get at least 300 wall seconds to
+exit, extended to the request-drain plus client-exit allowance when larger;
+other children retain the short 10-second cleanup bound. SIGKILL escalation
+is logged, and a cleanup error no longer hides the original experiment error.
 For WSL, prefer the Linux filesystem (for example `~/Prequal-Reproduction`)
 over `/mnt/c` for large experiment outputs, and prevent host sleep during runs.
+
+Client output is written to `client-N.csv.tmp` in the destination directory,
+closed with error checks, then atomically renamed to `client-N.csv`. Interrupted
+or failed writes retain their temporary file; they do not publish partial CSVs
+or replace an earlier final file on a write failure. This is atomic publication,
+not power-loss durability or proof of a completed experiment: require a
+successful manifest too. Client logs now flush progress messages for arrival
+completion, drain, CSV writing, and routing-worker shutdown. Main analysis
+and client-based network diagnostics reject unfinished `.csv.tmp` files,
+missing final newlines, malformed CSV quoting, invalid headers, and wrong
+column counts anywhere in the data. Valid header-only zero-arrival streams
+remain supported when other streams contain requests.
 
 The hosted-runner workflow retains `--allow-shared-cores` as an explicit
 functional-test fallback when separate backend/client cores are unavailable.

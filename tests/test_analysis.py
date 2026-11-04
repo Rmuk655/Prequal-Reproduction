@@ -191,6 +191,31 @@ class AnalysisTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "no requests across client CSVs"):
                 analysis.read_requests(directory)
 
+    def test_request_reader_rejects_truncation_and_malformed_rows_anywhere(self):
+        header = "scheduled_us,policy,status,latency_us\n"
+        for contents, error in (
+            (header + "1,wrr,0,20", "no trailing newline"),
+            (header + "1,wrr,0\n2,wrr,0,30\n", "wrong column count"),
+            (header + "1,wrr,0,20,extra\n2,wrr,0,30\n", "wrong column count"),
+            (header + '1,"wrr,0,20\n', "malformed client CSV"),
+            ("", "no header"),
+            ("scheduled_us,policy,policy\n1,wrr,wrr\n", "invalid header"),
+        ):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "client-0.csv"
+                path.write_text(contents)
+                with self.assertRaisesRegex(ValueError, error):
+                    analysis.read_requests(directory)
+
+    def test_request_reader_rejects_unfinished_atomic_writes_even_with_valid_final_csv(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            (path / "client-0.csv").write_text(
+                "scheduled_us,policy,status,latency_us\n1,wrr,0,20\n")
+            (path / "client-1.csv.tmp").write_text("scheduled_us,policy\n1,wrr")
+            with self.assertRaisesRegex(ValueError, "unfinished client CSV writes"):
+                analysis.read_requests(directory)
+
     def test_phase_uses_dispatch_policy_not_reply_time(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "client-0.csv"

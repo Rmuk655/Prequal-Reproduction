@@ -55,6 +55,7 @@ class RunnerTests(unittest.TestCase):
             path = Path(directory)
             (path / "client-0.log").write_text("generator startup\n")
             (path / "client-0.csv").write_text("partial output")
+            (path / "client-0.csv.tmp").write_text("unpublished")
             with patch.object(runner.time, "monotonic_ns", return_value=100_000_000_000), \
                     patch.object(runner.time, "monotonic", return_value=101.):
                 with self.assertRaisesRegex(RuntimeError, "client-timeout.json"):
@@ -65,6 +66,7 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(budget["deadline_monotonic_s"], 102 + 10000 + 5 + 900)
         child.wait.assert_called_once_with(timeout=10906)
         self.assertEqual(diagnostic["clients"][0]["csv_bytes"], len("partial output"))
+        self.assertEqual(diagnostic["clients"][0]["csv_tmp_bytes"], len("unpublished"))
         self.assertEqual(diagnostic["clients"][0]["log_tail"], "generator startup\n")
         self.assertIsNone(diagnostic["clients"][0]["returncode"])
         child.terminate.assert_not_called()
@@ -320,6 +322,40 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
                              {"cpu_max": ["10000", "100000"]})
             child.terminate.assert_called_once()
 
+    def test_cleanup_allows_clients_to_finish_before_stopping_backends(self):
+        with tempfile.TemporaryDirectory() as directory:
+            process = runner.Processes()
+            client = unittest.mock.Mock()
+            backend = unittest.mock.Mock()
+            client.poll.return_value = backend.poll.return_value = None
+            events = []
+            def wait_client(timeout):
+                events.append("client waited")
+                if timeout != 5:
+                    raise subprocess.TimeoutExpired("generator", timeout)
+            client.wait.side_effect = wait_client
+            backend.terminate.side_effect = lambda: events.append("backend terminated")
+            with patch.object(runner.subprocess, "Popen", side_effect=[backend, client]):
+                process.launch(["backend_server"], [0], Path(directory) / "server-0.log")
+                process.launch(["/build/workload_generator"], [1], Path(directory) / "client-0.log")
+            with patch.object(runner.time, "monotonic", return_value=100), \
+                    patch.object(runner.sys, "stderr"):
+                process.close()
+            self.assertEqual(events, ["client waited", "client waited", "backend terminated"])
+            self.assertEqual([call.kwargs["timeout"] for call in client.wait.call_args_list], [300, 5])
+            backend.wait.assert_called_once_with(timeout=10)
+            client.kill.assert_called_once()
+            self.assertTrue(all(log.closed for log in process.logs))
+
+    def test_cleanup_error_does_not_mask_original_experiment_failure(self):
+        with patch.object(runner.Processes, "close", side_effect=RuntimeError("cleanup failed")), \
+                patch.object(runner.sys, "stderr") as errors:
+            with self.assertRaisesRegex(RuntimeError, "original client failure"):
+                with runner.Processes():
+                    raise RuntimeError("original client failure")
+            self.assertIn("cleanup also failed", "".join(call.args[0]
+                          for call in errors.write.call_args_list))
+
     def test_quota_failure_is_reported_and_owned_children_are_still_reaped(self):
         with tempfile.TemporaryDirectory() as directory:
             process = runner.Processes()
@@ -512,11 +548,14 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             runner.run(args)
 
     def test_explicit_repeat_seed_is_shared_by_servers_and_clients(self):
-        args = runner.options(["--out", "unused", "--repeat-seeds", "201", "203"])
+        args = runner.options(["--out", "unused", "--repeat-seeds", "201", "203",
+                               "--client-exit-grace-seconds", "900"])
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(runner, "start_servers", return_value=("endpoints", [], [])) as servers, \
-                 patch.object(runner, "execute_clients", return_value=(123, [])) as clients:
-                result = runner.trial(args, Path(directory), {}, [], 17, 1, "trial")
+                 patch.object(runner, "execute_clients", return_value=(123, [])) as clients, \
+                 patch.object(runner, "Processes", wraps=runner.Processes) as processes:
+                result = runner.trial(args, Path(directory), {}, [{"end_s": 30}], 17, 1, "trial")
+        processes.assert_called_once_with(client_shutdown_seconds=905)
         self.assertEqual(servers.call_args.kwargs["seed"], 203)
         self.assertEqual(clients.call_args.args[-1], 203)
         self.assertEqual(result["seed"], 203)

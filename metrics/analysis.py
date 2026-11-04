@@ -59,16 +59,34 @@ def aggregate(records, duration_s, deadline_us=5_000_000):
 
 
 def read_requests(directory):
+    unfinished = sorted(Path(directory).glob("client-*.csv.tmp"))
+    if unfinished:
+        raise ValueError(f"unfinished client CSV writes: {', '.join(map(str, unfinished))}")
     paths = sorted(Path(directory).glob("client-*.csv"))
     if not paths:
         raise ValueError(f"no client CSVs in {directory}")
     records = []
     for path in paths:
-        with path.open() as stream:
-            reader = csv.DictReader(stream)
-            if reader.fieldnames is None:
+        with path.open("rb") as stream:
+            stream.seek(0, 2)
+            if stream.tell() == 0:
                 raise ValueError(f"client CSV has no header: {path}")
-            rows = list(reader)
+            stream.seek(-1, 2)
+            if stream.read(1) != b"\n":
+                raise ValueError(f"client CSV has no trailing newline (possibly truncated): {path}")
+        with path.open(newline="") as stream:
+            reader = csv.DictReader(stream, strict=True)
+            try:
+                fields = reader.fieldnames
+                if not fields or any(not name for name in fields) or len(fields) != len(set(fields)):
+                    raise ValueError(f"client CSV has invalid header: {path}")
+                rows = []
+                for row in reader:
+                    if None in row or any(value is None for value in row.values()):
+                        raise ValueError(f"client CSV has wrong column count: {path}:{reader.line_num}")
+                    rows.append(row)
+            except csv.Error as error:
+                raise ValueError(f"malformed client CSV: {path}:{reader.line_num}: {error}") from error
         # Each client process is an independent Poisson arrival stream. At
         # low per-process rates, a stream can legitimately receive zero
         # arrivals; its header-only CSV must not invalidate the aggregate run.

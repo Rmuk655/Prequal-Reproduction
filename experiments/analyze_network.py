@@ -5,6 +5,7 @@ from collections import Counter, defaultdict
 from contextlib import ExitStack
 import csv
 import hashlib
+import importlib.util
 import json
 from pathlib import Path
 import re
@@ -142,12 +143,10 @@ def decode_capture(metadata, output, query_events=False):
 
 
 def analyze_trial(trial, output, pool_size=None):
-    records = []
-    for path in Path(trial["path"]).glob("client-*.csv"):
-        with path.open() as stream:
-            records.extend(csv.DictReader(stream))
-    if not records:
-        raise ValueError(f'no request records in {trial["path"]}')
+    spec = importlib.util.spec_from_file_location("analysis", ROOT / "metrics/analysis.py")
+    analysis = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(analysis)
+    records = analysis.read_requests(trial["path"])
     report = {"trial": trial["path"], "seed": trial["seed"], "phases": [],
               "transport_counter_scope": "Whole client lifetime, including startup, warmup and drain; "
                                          "not phase-specific rates",

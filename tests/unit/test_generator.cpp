@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <sstream>
@@ -182,6 +183,7 @@ TEST(write_csv_format) {
   }
   std::string path = temp_path();
   REQUIRE(wg::write_csv(path, recs));
+  CHECK(!std::filesystem::exists(path + ".tmp"));
   std::ifstream in(path);
   std::string line;
   std::vector<std::string> lines;
@@ -206,6 +208,37 @@ TEST(write_csv_format) {
   CHECK(lines[3].find(",1.250000,0.125000,0.750000,2000,3000,0") != std::string::npos);
 
   CHECK(!wg::write_csv("/nonexistent/dir/out.csv", recs));
+}
+
+TEST(csv_write_failure_preserves_previous_final_file) {
+  const std::string path = temp_path();
+  {
+    std::ofstream out(path);
+    out << "previous completed output\n";
+  }
+  REQUIRE(::symlink("/dev/full", (path + ".tmp").c_str()) == 0);
+  CHECK(!wg::write_csv(path, {}));
+  std::ifstream in(path);
+  std::string line;
+  std::getline(in, line);
+  CHECK_EQ(line, std::string("previous completed output"));
+  CHECK(std::filesystem::exists(path + ".tmp"));
+  std::remove((path + ".tmp").c_str());
+  std::remove(path.c_str());
+}
+
+TEST(csv_publish_failure_retains_temporary_output) {
+  const std::string path = temp_path();
+  REQUIRE(std::remove(path.c_str()) == 0);
+  REQUIRE(std::filesystem::create_directory(path));
+  CHECK(!wg::write_csv(path, {}));
+  std::ifstream in(path + ".tmp");
+  std::string header;
+  std::getline(in, header);
+  CHECK(header.rfind("id,scheduled_us,", 0) == 0);
+  CHECK(std::filesystem::is_directory(path));
+  std::remove((path + ".tmp").c_str());
+  std::filesystem::remove(path);
 }
 
 TEST(print_summary_mentions_key_fields) {

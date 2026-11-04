@@ -283,7 +283,7 @@ int main(int argc, char* argv[]) {
             << " duration=" << opts.gen.schedule.total_seconds() << "s"
             << " expected_requests=" << static_cast<uint64_t>(opts.gen.schedule.expected_requests())
             << " cost_mean=" << opts.gen.cost_mean << " cost_sd=" << opts.gen.cost_sd
-            << " seed=" << opts.gen.seed << "\n";
+            << " seed=" << opts.gen.seed << "\n" << std::flush;
 
   int rc = 0;
   try {
@@ -293,6 +293,7 @@ int main(int argc, char* argv[]) {
     install_signal_handlers();
     wg::Summary s = gen.run();
     g_generator.store(nullptr);
+    std::cerr << "workload_generator: stopping routing workers" << std::endl;
     lb::ProbeStats probes, telemetry;
     for (auto* router : routers) {
       router->stop();
@@ -305,6 +306,7 @@ int main(int argc, char* argv[]) {
       telemetry.received += reports.received;
       telemetry.failed += reports.failed;
     }
+    std::cerr << "workload_generator: routing workers stopped" << std::endl;
     s.probes_sent = probes.sent;
     wg::print_summary(std::cout, s);
     std::cout << "probe_replies received=" << probes.received << " failed=" << probes.failed << "\n";
