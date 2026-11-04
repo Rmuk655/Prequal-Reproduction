@@ -1,6 +1,8 @@
 import importlib.util
 import csv
+import gzip
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -132,7 +134,7 @@ class AnalysisTests(unittest.TestCase):
         }
         manifest = {"trials": [{"path": p, "phases": phases} for p in records],
                     "deadline_us": 1000}
-        with patch.object(analysis, "read_requests", side_effect=lambda path: records[path]):
+        with patch.object(analysis, "iter_requests", side_effect=lambda path: iter(records[path])):
             points = analysis.figure6_latency_windows(manifest, [0, 1], 2)
         self.assertEqual([(p["start_s"], p["end_s"]) for p in points],
                          [(0, 2), (2, 2.5), (2.5, 4.5)])
@@ -153,7 +155,7 @@ class AnalysisTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 analysis.figure6_latency_windows(manifest, [0, 1], width)
         record = {"scheduled_us": "0", "latency_us": "100", "status": "0"}
-        with patch.object(analysis, "read_requests", side_effect=[[record], []]):
+        with patch.object(analysis, "iter_requests", side_effect=[iter([record]), iter([])]):
             with self.assertRaisesRegex(ValueError, "same latency windows"):
                 analysis.figure6_latency_windows(manifest, [0, 1], 1)
 
@@ -215,6 +217,115 @@ class AnalysisTests(unittest.TestCase):
             (path / "client-1.csv.tmp").write_text("scheduled_us,policy\n1,wrr")
             with self.assertRaisesRegex(ValueError, "unfinished client CSV writes"):
                 analysis.read_requests(directory)
+
+    def test_compressed_requests_preserve_values_and_strict_validation(self):
+        header = "scheduled_us,policy,status,latency_us\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "client-0.csv.gz"
+            with gzip.open(path, "wt") as stream:
+                stream.write(header + "1,wrr,0,20\n")
+            self.assertEqual(list(analysis.iter_requests(directory)), [
+                {"scheduled_us": "1", "policy": "wrr", "status": "0", "latency_us": "20"},
+            ])
+            (Path(directory) / "client-0.csv").write_text(header + "1,wrr,0,20\n")
+            with self.assertRaisesRegex(ValueError, "duplicate plain/compressed"):
+                list(analysis.iter_requests(directory))
+        for contents, error in (
+            (header + "1,wrr,0,20", "no trailing newline"),
+            (header + "1,wrr,0\n", "wrong column count"),
+        ):
+            with self.subTest(contents=contents), tempfile.TemporaryDirectory() as directory:
+                with gzip.open(Path(directory) / "client-0.csv.gz", "wt") as stream:
+                    stream.write(contents)
+                with self.assertRaisesRegex(ValueError, error):
+                    list(analysis.iter_requests(directory))
+
+    def test_compact_samples_match_original_exact_statistics_for_one_pass_input(self):
+        rows = [{
+            "status": str(i % 4), "latency_us": str((i * 13.25) % 1200),
+            "scheduled_us": str(i * 1000), "dispatch_us": str(i * 1000 + 2**53 + i % 17),
+            "server_latency_us": str(i * .75), "service_time_us": str(i * .25),
+        } for i in range(1001)]
+        failures = sum(int(r["status"]) != 0 for r in rows)
+        timeouts = sum(int(r["status"]) == 2 for r in rows)
+        expected = {
+            "requests": len(rows), "failures": failures, "timeouts": timeouts,
+            "dropped": sum(int(r["status"]) == 3 for r in rows),
+            "errors_per_s": failures / 3,
+            "dispatch_delay_p99_us": analysis.percentile(
+                [int(r["dispatch_us"]) - int(r["scheduled_us"]) for r in rows], .99),
+        }
+        queue = [float(r["server_latency_us"]) - float(r["service_time_us"])
+                 for r in rows if r["status"] == "0"]
+        expected["successful_mean_queue_us"] = sum(queue) / len(queue)
+        values = [min(float(r["latency_us"]), 1000) if r["status"] == "0" else 1000
+                  for r in rows]
+        for name, q in analysis.QUANTILES.items():
+            expected[name + "_us"] = analysis.percentile(values, q)
+            expected[name + "_censored"] = math.ceil(q * len(rows)) > len(rows) - failures
+            expected[name + "_timeout"] = math.ceil(q * len(rows)) > len(rows) - timeouts
+        self.assertEqual(analysis.aggregate(iter(rows), 3, 1000), expected)
+
+    def test_regenerate_after_analysis_failure_and_replot_without_raw_files(self):
+        phases = [
+            {"start_s": 0, "end_s": 2, "policy": "wrr", "load": .7},
+            {"start_s": 2, "end_s": 4, "policy": "prequal", "load": .7},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trials = []
+            for repeat in range(2):
+                trial_path = root / f"ramp-r{repeat}"
+                trial_path.mkdir()
+                (trial_path / "client-0.csv").write_text(
+                    "scheduled_us,policy,status,latency_us,dispatch_us\n"
+                    "0,wrr,0,10,5\n500000,wrr,0,20,500001\n"
+                    "1500000,wrr,2,5000000,1500002\n"
+                    "2000000,prequal,0,30,2000005\n2500000,prequal,0,40,2500001\n"
+                    "3500000,prequal,0,50,3500002\n"
+                )
+                (trial_path / "server-0.csv").write_text(
+                    "elapsed_us,cpu_us\n0,0\n1000000,250000\n2000000,500000\n"
+                    "3000000,750000\n4000000,1000000\n"
+                )
+                trials.append({
+                    "path": str(trial_path), "phases": phases, "warmup_s": .5,
+                    "repeat": repeat, "seed": 201 + repeat,
+                    "server_starts_us": [0], "start_us": 0,
+                })
+            manifest = {
+                "figure": "6", "status": "failed", "error": "analysis was killed",
+                "settings": {"allocation": .25, "repeats": 2, "clients": 100,
+                             "client_processes": 1},
+                "deadline_us": 5000000, "trials": trials,
+            }
+            path = root / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            output = root / "recovered"
+            with patch.object(analysis, "read_requests", side_effect=AssertionError("not streaming")):
+                summary = analysis.analyze(path, output=output, cpu_window_s=1)
+            self.assertEqual([r["requests"] for r in summary], [2, 2, 2, 2])
+            self.assertEqual(summary[0]["p99_us"], 5000000)
+            self.assertEqual(json.loads(path.read_text()), manifest)
+            redraw = root / "redraw"
+            with patch.object(analysis, "iter_requests", side_effect=AssertionError("raw read")), \
+                 patch.object(analysis, "cpu_samples", side_effect=AssertionError("raw read")):
+                analysis.replot_figure6(output / "figure6-replot.json", redraw)
+            for name in ("figure6-latency-windows.csv", "figure6-cpu-windows.csv",
+                         "figure6-plot-settings.json"):
+                self.assertEqual((output / name).read_text(), (redraw / name).read_text())
+            self.assertTrue((redraw / "figure6.png").is_file())
+            self.assertEqual((output / "figure6.png").read_bytes(),
+                             (redraw / "figure6.png").read_bytes())
+            manifest["settings"]["client_processes"] = 2
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "missing=.*client-1.csv"):
+                analysis.analyze(path, output=root / "missing-client")
+            manifest["trials"].pop()
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "1 of 2 trials"):
+                analysis.analyze(path, output=root / "incomplete")
+            self.assertFalse((root / "incomplete").exists())
 
     def test_phase_uses_dispatch_policy_not_reply_time(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -281,7 +392,7 @@ class AnalysisTests(unittest.TestCase):
                     "backend_cpu_quota": .0769}
         records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"}]
         with tempfile.TemporaryDirectory() as directory:
-            with patch.object(analysis, "read_requests", return_value=records), \
+            with patch.object(analysis, "iter_requests", return_value=records), \
                  patch.object(analysis, "cpu_samples", return_value=[(2.5, 100), (7.5, 360)]) as cpu, \
                  patch.object(analysis, "save_plot"), patch.object(plt, "close"):
                 analysis.plot_figure6(manifest, Path(directory))
@@ -306,7 +417,7 @@ class AnalysisTests(unittest.TestCase):
         records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"},
                    {"scheduled_us": "2000000", "latency_us": "40000000", "status": "2"}]
         with tempfile.TemporaryDirectory() as directory:
-            with patch.object(analysis, "read_requests", return_value=records), \
+            with patch.object(analysis, "iter_requests", return_value=records), \
                  patch.object(analysis, "cpu_samples", return_value=[(20, 100)]) as cpu, \
                  patch.object(analysis, "save_plot"), patch.object(plt, "close"):
                 analysis.plot_figure6(manifest, Path(directory), combine_seeds=True,
@@ -355,7 +466,7 @@ class AnalysisTests(unittest.TestCase):
                 ]
                 samples = [((62.5 + i * 5) * factor, 50) for i in range(12)]
                 with patch.object(analysis, "summarize_trial", return_value=[{"policy": "wrr"}]), \
-                     patch.object(analysis, "read_requests", return_value=records), \
+                     patch.object(analysis, "iter_requests", return_value=records), \
                      patch.object(analysis, "cpu_samples", return_value=samples) as cpu, \
                      patch.object(analysis, "save_plot") as save, patch.object(plt, "close"):
                     analysis.analyze(path)

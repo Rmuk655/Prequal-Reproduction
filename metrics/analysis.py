@@ -1,8 +1,10 @@
 """Aggregate raw requests without hiding failures, and draw Figures 6 and 7."""
 
 import argparse
+from array import array
 from bisect import bisect_right
 import csv
+import gzip
 import json
 import math
 from pathlib import Path
@@ -25,93 +27,141 @@ def percentile(values, q):
 
 def aggregate(records, duration_s, deadline_us=5_000_000):
     """Failure-penalized quantiles; raw statuses remain available separately."""
-    if duration_s <= 0 or not records:
-        raise ValueError("a measurement must have positive duration and requests")
-    failures = sum(int(r["status"]) != 0 for r in records)
-    values = [
-        min(float(r["latency_us"]), deadline_us) if int(r["status"]) == 0 else deadline_us
-        for r in records
-    ]
-    result = {
-        "requests": len(records), "failures": failures,
-        "timeouts": sum(int(r["status"]) == 2 for r in records),
-        "dropped": sum(int(r["status"]) == 3 for r in records),
-        "errors_per_s": failures / duration_s,
-    }
-    if "dispatch_us" in records[0]:
-        result["dispatch_delay_p99_us"] = percentile(
-            [max(0, int(r["dispatch_us"]) - int(r["scheduled_us"])) for r in records], .99
-        )
-    if "server_latency_us" in records[0] and "service_time_us" in records[0]:
-        queue = [
-            max(0, float(r["server_latency_us"]) - float(r["service_time_us"]))
-            for r in records if int(r["status"]) == 0
-        ]
-        result["successful_mean_queue_us"] = sum(queue) / len(queue) if queue else None
-    for name, q in QUANTILES.items():
-        result[name + "_us"] = percentile(values, q)
-        # A clipped but successful finite observation is not a timeout.
-        result[name + "_censored"] = math.ceil(q * len(records)) > len(records) - failures
-        result[name + "_timeout"] = (
-            math.ceil(q * len(records)) > len(records) - result["timeouts"]
-        )
-    return result
+    samples = RequestSamples(deadline_us)
+    for record in records:
+        samples.add(record)
+    return samples.summarize(duration_s)
 
 
-def read_requests(directory):
+class RequestSamples:
+    """Keep 8-byte numeric samples, not request dictionaries or sorted copies."""
+
+    def __init__(self, deadline_us):
+        self.deadline_us = deadline_us
+        self.latencies = array("d")
+        self.delays = None
+        self.queues = None
+        self.failures = self.timeouts = self.dropped = 0
+
+    def add(self, record):
+        if not self.latencies:
+            if "dispatch_us" in record:
+                self.delays = array("Q")
+            if "server_latency_us" in record and "service_time_us" in record:
+                self.queues = array("d")
+        status = int(record["status"])
+        self.latencies.append(
+            min(float(record["latency_us"]), self.deadline_us) if status == 0
+            else self.deadline_us
+        )
+        self.failures += status != 0
+        self.timeouts += status == 2
+        self.dropped += status == 3
+        if self.delays is not None:
+            self.delays.append(max(0, int(record["dispatch_us"]) - int(record["scheduled_us"])))
+        if self.queues is not None and status == 0:
+            self.queues.append(
+                max(0, float(record["server_latency_us"]) - float(record["service_time_us"]))
+            )
+
+    def summarize(self, duration_s):
+        import numpy as np
+
+        count = len(self.latencies)
+        if duration_s <= 0 or not count:
+            raise ValueError("a measurement must have positive duration and requests")
+        result = {
+            "requests": count, "failures": self.failures, "timeouts": self.timeouts,
+            "dropped": self.dropped, "errors_per_s": self.failures / duration_s,
+        }
+        if self.delays is not None:
+            index = max(0, math.ceil(count * .99) - 1)
+            delays = np.frombuffer(self.delays, dtype=np.uint64)
+            delays.partition(index)
+            result["dispatch_delay_p99_us"] = int(delays[index])
+        if self.queues is not None:
+            result["successful_mean_queue_us"] = (
+                sum(self.queues) / len(self.queues) if self.queues else None
+            )
+        indices = [max(0, math.ceil(count * q) - 1) for q in QUANTILES.values()]
+        latencies = np.frombuffer(self.latencies, dtype=np.float64)
+        latencies.partition(indices)
+        for (name, q), index in zip(QUANTILES.items(), indices):
+            result[name + "_us"] = float(latencies[index])
+            result[name + "_censored"] = math.ceil(q * count) > count - self.failures
+            result[name + "_timeout"] = math.ceil(q * count) > count - self.timeouts
+        return result
+
+
+def request_paths(directory):
     unfinished = sorted(Path(directory).glob("client-*.csv.tmp"))
     if unfinished:
         raise ValueError(f"unfinished client CSV writes: {', '.join(map(str, unfinished))}")
-    paths = sorted(Path(directory).glob("client-*.csv"))
+    paths = sorted([*Path(directory).glob("client-*.csv"),
+                    *Path(directory).glob("client-*.csv.gz")])
     if not paths:
         raise ValueError(f"no client CSVs in {directory}")
-    records = []
-    for path in paths:
-        with path.open("rb") as stream:
-            stream.seek(0, 2)
-            if stream.tell() == 0:
+    names = [p.name.removesuffix(".gz") for p in paths]
+    if len(names) != len(set(names)):
+        raise ValueError(f"duplicate plain/compressed client CSVs in {directory}")
+    return paths
+
+
+def iter_requests(directory):
+    """Validate and stream plain or losslessly compressed client CSVs."""
+    found = False
+    for path in request_paths(directory):
+        def lines(stream):
+            last = None
+            for line in stream:
+                last = line
+                yield line
+            if last is None:
                 raise ValueError(f"client CSV has no header: {path}")
-            stream.seek(-1, 2)
-            if stream.read(1) != b"\n":
+            if not last.endswith("\n"):
                 raise ValueError(f"client CSV has no trailing newline (possibly truncated): {path}")
-        with path.open(newline="") as stream:
-            reader = csv.DictReader(stream, strict=True)
+
+        opener = gzip.open if path.suffix == ".gz" else open
+        with opener(path, "rt", newline="") as stream:
+            reader = csv.DictReader(lines(stream), strict=True)
             try:
                 fields = reader.fieldnames
                 if not fields or any(not name for name in fields) or len(fields) != len(set(fields)):
                     raise ValueError(f"client CSV has invalid header: {path}")
-                rows = []
                 for row in reader:
                     if None in row or any(value is None for value in row.values()):
                         raise ValueError(f"client CSV has wrong column count: {path}:{reader.line_num}")
-                    rows.append(row)
+                    found = True
+                    yield row
             except csv.Error as error:
                 raise ValueError(f"malformed client CSV: {path}:{reader.line_num}: {error}") from error
-        # Each client process is an independent Poisson arrival stream. At
-        # low per-process rates, a stream can legitimately receive zero
-        # arrivals; its header-only CSV must not invalidate the aggregate run.
-        records.extend(rows)
-    if not records:
+    if not found:
         raise ValueError(f"no requests across client CSVs in {directory}")
-    return records
+
+
+def read_requests(directory):
+    """Compatibility reader for diagnostics that need individual request fields."""
+    return list(iter_requests(directory))
 
 
 def summarize_trial(trial, deadline_us):
-    records = read_requests(trial["path"])
+    samples = [RequestSamples(deadline_us) for _ in trial["phases"]]
+    intervals = [(p["start_s"] + trial["warmup_s"], p["end_s"], p["policy"])
+                 for p in trial["phases"]]
+    for record in iter_requests(trial["path"]):
+        scheduled_us = int(record["scheduled_us"])
+        for (start, end, policy), measured in zip(intervals, samples):
+            if start * 1e6 <= scheduled_us < end * 1e6 and record["policy"] == policy:
+                measured.add(record)
     result = []
-    for phase in trial["phases"]:
+    for phase, measured in zip(trial["phases"], samples):
         start = phase["start_s"] + trial["warmup_s"]
         end = phase["end_s"]
-        selected = [
-            r for r in records
-            if start * 1e6 <= int(r["scheduled_us"]) < end * 1e6
-            and r["policy"] == phase["policy"]
-        ]
         result.append({
             "policy": phase["policy"], "load": phase["load"], "repeat": trial["repeat"],
             "seed": trial.get("seed"),
             "start_s": start, "end_s": end,
-            **aggregate(selected, end - start, deadline_us),
+            **measured.summarize(end - start),
         })
     return result
 
@@ -179,7 +229,7 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
         if trial["phases"] != phases:
             raise ValueError("combined Figure 6 runs must have identical phases")
         bins = {}
-        for record in read_requests(trial["path"]):
+        for record in iter_requests(trial["path"]):
             time = int(record["scheduled_us"]) / 1e6
             phase_index = bisect_right(starts, time) - 1
             if phase_index < 0 or time >= phases[phase_index]["end_s"]:
@@ -188,16 +238,18 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
             if record.get("policy", phase["policy"]) != phase["policy"]:
                 raise ValueError("request policy does not match Figure 6 phase")
             key = (phase_index, int((time - phase["start_s"]) / window_s))
-            bins.setdefault(key, []).append(record)
+            if key not in bins:
+                bins[key] = RequestSamples(manifest["deadline_us"])
+            bins[key].add(record)
         points = {}
-        for (phase_index, number), records in sorted(bins.items()):
+        for (phase_index, number), samples in sorted(bins.items()):
             phase = phases[phase_index]
             start = phase["start_s"] + number * window_s
             end = min(start + window_s, phase["end_s"])
             points[(phase_index, number)] = {
                 "start_s": start, "end_s": end,
                 "policy": phase["policy"], "load": phase["load"],
-                **aggregate(records, end - start, manifest["deadline_us"]),
+                **samples.summarize(end - start),
             }
         repeats.append(points)
     if not repeats[0] or any(points.keys() != repeats[0].keys() for points in repeats):
@@ -222,7 +274,7 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
 
 def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
                  combine_seeds=False, latency_window_s=1, reference_time=False,
-                 cpu_window_s=None, minimum_load=0):
+                 cpu_window_s=None, minimum_load=0, latency_points=None, cpu_points=None):
     import matplotlib.pyplot as plt
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
@@ -235,7 +287,8 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
         raise ValueError("no Figure 6 phases at the requested minimum load")
     start_s, end_s = phases[0]["start_s"], phases[-1]["end_s"]
     indices = list(range(len(manifest["trials"]))) if combine_seeds else [trial_index]
-    points = figure6_latency_windows(manifest, indices, latency_window_s)
+    points = (figure6_latency_windows(manifest, indices, latency_window_s)
+              if latency_points is None else latency_points)
     points = [p for p in points if p["start_s"] >= start_s and p["end_s"] <= end_s]
     factor = manifest.get("timing", {}).get("factor", 1) if reference_time else 1
     times = [(p["start_s"] + p["end_s"] - 2 * start_s) / 2 / factor for p in points]
@@ -277,10 +330,11 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
     settings = manifest["settings"]
     shared = settings.get("servers_per_core", 1) > 1
     window_s = cpu_window_s if cpu_window_s is not None else (5 if shared else 1)
-    samples = []
-    for index in indices:
-        samples.extend(cpu_samples(manifest["trials"][index], settings["allocation"],
-                                   window_s=window_s))
+    samples = [] if cpu_points is None else cpu_points
+    if cpu_points is None:
+        for index in indices:
+            samples.extend(cpu_samples(manifest["trials"][index], settings["allocation"],
+                                       window_s=window_s))
     if not samples:
         raise ValueError("no backend CPU samples")
     samples = [(t, u) for t, u in samples
@@ -378,6 +432,30 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
         stream.write("\n")
     save_plot(fig, output, plot_name)
     plt.close(fig)
+    with (output / f"{plot_name}-replot.json").open("w") as stream:
+        json.dump({
+            "version": 1, "manifest": manifest,
+            "options": {
+                "trial_index": trial_index, "plot_name": plot_name,
+                "combine_seeds": combine_seeds, "latency_window_s": latency_window_s,
+                "reference_time": reference_time, "cpu_window_s": window_s,
+                "minimum_load": minimum_load,
+            },
+            "latency_points": points, "cpu_points": samples,
+        }, stream, allow_nan=False, separators=(",", ":"))
+        stream.write("\n")
+
+
+def replot_figure6(bundle_path, output):
+    """Redraw the same Figure 6 without raw request or server files."""
+    with Path(bundle_path).open() as stream:
+        bundle = json.load(stream)
+    if bundle["version"] != 1:
+        raise ValueError("unsupported Figure 6 replot bundle version")
+    output = Path(output).resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    plot_figure6(bundle["manifest"], output, **bundle["options"],
+                 latency_points=bundle["latency_points"], cpu_points=bundle["cpu_points"])
 
 
 def plot_figure7(summary, output, label="", display_scale=1, reference_time=True,
@@ -462,6 +540,26 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
+    if not manifest["trials"]:
+        raise ValueError("manifest contains no completed trials; cannot regenerate measurements")
+    if manifest["figure"] == "6":
+        repeats = manifest["settings"].get("repeats")
+        if repeats is not None and len(manifest["trials"]) != repeats:
+            raise ValueError(
+                f'incomplete Figure 6 measurements: {len(manifest["trials"])} of {repeats} trials; '
+                "analysis cannot recover missing measurements"
+            )
+    expected_clients = (manifest["settings"].get("client_processes")
+                        or manifest["settings"].get("clients"))
+    if expected_clients is not None:
+        expected = {f"client-{i}.csv" for i in range(expected_clients)}
+        for trial in manifest["trials"]:
+            actual = {p.name.removesuffix(".gz") for p in request_paths(trial["path"])}
+            if actual != expected:
+                raise ValueError(
+                    f'incomplete/unexpected client CSV set in {trial["path"]}: '
+                    f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
+                )
     if output is None:
         output = manifest_path.parent
     else:
@@ -506,8 +604,10 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("manifest")
+    parser.add_argument("manifest", nargs="?")
     parser.add_argument("--out", type=Path, help="new directory for analysis; preserve original plots")
+    parser.add_argument("--from-summaries", type=Path, metavar="REPLOT_JSON",
+                        help="redraw an unchanged Figure 6 from its saved replot bundle; no raw CSVs")
     parser.add_argument("--combine-seeds", action=argparse.BooleanOptionalAction, default=None,
                         help="Figure 6: mean per-seed percentiles with min-max shading (default: on)")
     parser.add_argument("--latency-window-seconds", type=float,
@@ -521,7 +621,18 @@ if __name__ == "__main__":
     parser.add_argument("--minimum-load", type=float,
                         help="Figure 6 display cutoff (default: .5 when present; 0 shows all lead-ins)")
     args = parser.parse_args()
-    analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
-            latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
-            cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
-            figure7_max_ms=args.figure7_max_ms)
+    if args.from_summaries:
+        if args.manifest or args.out is None or any(value is not None for value in (
+            args.combine_seeds, args.latency_window_seconds, args.reference_time,
+            args.cpu_window_seconds, args.minimum_load,
+        )) or args.figure7_max_ms != 1000 / 3:
+            parser.error("--from-summaries requires --out and cannot be combined with a manifest "
+                         "or plot overrides; changing aggregation requires raw CSVs")
+        replot_figure6(args.from_summaries, args.out)
+    else:
+        if args.manifest is None:
+            parser.error("provide a manifest or --from-summaries")
+        analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
+                latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
+                cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
+                figure7_max_ms=args.figure7_max_ms)

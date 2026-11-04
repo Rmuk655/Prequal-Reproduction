@@ -310,6 +310,60 @@ MPLBACKEND=Agg python metrics/analysis.py \
   --out results/figure6-seed201-cpu-redraw
 ```
 
+#### Recovering analysis and reducing result storage
+
+Analysis streams client rows instead of retaining their string dictionaries.
+Exact nearest-rank percentiles use compact numeric arrays (8 bytes per sample),
+partitioned in place without repeatedly sorting full copies. At most three
+arrays are retained: penalized latency, dispatch delay when recorded, and queue
+time for successful requests when recorded. Thus 3.3 million requests require
+at most about 76 MiB of numeric samples, plus array capacity, window metadata,
+CPU samples and plotting overhead; this is not a bound on total process RAM.
+Statistics, warmup boundaries, failure penalties and equal seed weighting are
+unchanged. This applies to the main Figure 6/7 analysis; other per-request
+diagnostic scripts may still materialize rows.
+
+If measurements completed but analysis crashed, use the saved **figure-level**
+manifest, not `batch.json`. No calibration or experiment processes are started:
+
+```sh
+# Replace this with the existing run directory. The recovery output must be new.
+RUN="$HOME/prequal-results/reproduction-100x100-YOUR-TIMESTAMP"
+MPLBACKEND=Agg python -m metrics.analysis "$RUN/figure6/manifest.json" \
+  --out "$RUN/figure6-recovered"
+```
+
+The original manifest is not modified or relabelled complete. A failed/running
+status can reflect an analysis failure, but all requested Figure 6 trials must
+be present. Missing trials, unfinished `.csv.tmp` files and malformed/truncated
+CSVs remain errors; this command cannot recover missing measurements.
+
+Every newly rendered Figure 6 also saves `figure6-replot.json`: a self-contained
+bundle of the displayed latency-window summaries, CPU windows, manifest and
+plot options. It redraws the **same aggregation and view**, without reading any
+raw request/server files:
+
+```sh
+MPLBACKEND=Agg python -m metrics.analysis \
+  --from-summaries "$RUN/figure6-recovered/figure6-replot.json" \
+  --out "$RUN/figure6-redrawn"
+```
+
+Keep that bundle, `summary.csv`, the original manifests/calibration and desired
+figures for a compact, fixed-view archive. `summary.csv` alone cannot reconstruct
+Figure 6's latency/error timeline or CPU heatmap. Changed time windows, excluded
+loads, individual-seed views and new routing diagnostics require the raw data.
+Nothing is automatically deleted or downsampled.
+
+For lossless space reduction, after all experiments and offline diagnostics
+finish, client CSVs can be compressed with `gzip` (for example,
+`gzip -- "$RUN/figure6/ramp-r0/client-0.csv"`). The main analysis reads
+`client-*.csv.gz` directly with the same validation, including gzip integrity.
+Do not keep both the plain and compressed copy of a client CSV in a trial:
+analysis rejects duplicates rather than double-counting them. Other diagnostic
+scripts are not guaranteed to support compressed inputs; retain raw files or
+decompress before using those tools. Do not compress files used by an active run.
+
 The accepted Figure 6 presentation is now the default for new experiments and
 saved-run analysis: **one reference-second latency windows, five
 reference-second CPU windows, equal-weight means across seeds with min-max
