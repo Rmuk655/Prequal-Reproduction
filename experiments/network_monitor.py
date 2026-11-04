@@ -4,6 +4,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import signal
 import subprocess
@@ -26,6 +27,28 @@ def interface():
     return route[0]["dev"]
 
 
+def wait_until_listening(child, timeout=10):
+    deadline = time.monotonic() + timeout
+    output = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"tcpdump did not become ready within {timeout}s: "
+                               f"{output.decode(errors='replace').strip()}")
+        readable, _, _ = select.select([child.stderr], [], [], remaining)
+        if not readable:
+            continue
+        chunk = os.read(child.stderr.fileno(), 4096)
+        if not chunk:
+            child.wait(timeout=5)
+            raise RuntimeError(f"tcpdump exited before capture readiness ({child.returncode}): "
+                               f"{output.decode(errors='replace').strip()}; "
+                               "run bash experiments/setup_network_monitor.sh")
+        output.extend(chunk)
+        if b"listening on " in output:
+            return output.decode(errors="replace")
+
+
 def capture(path, seconds, packets, first_port, servers, device, check=False):
     bpf = "tcp port 0" if check else (
         f"ip and host 127.0.0.1 and tcp portrange {first_port}-{first_port + servers - 1} "
@@ -36,13 +59,16 @@ def capture(path, seconds, packets, first_port, servers, device, check=False):
     before = time.monotonic_ns() // 1000
     began = time.time()
     after = time.monotonic_ns() // 1000
-    child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+    child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                             env={**os.environ, "LC_ALL": "C"})
     try:
+        startup_log = wait_until_listening(child)
         try:
             _, errors = child.communicate(timeout=seconds)
         except subprocess.TimeoutExpired:
             child.send_signal(signal.SIGINT)
             _, errors = child.communicate(timeout=5)
+        errors = startup_log + errors
         if child.returncode != 0:
             raise RuntimeError(f"capture failed ({child.returncode}): {errors.strip()}; "
                                "run bash experiments/setup_network_monitor.sh")
@@ -54,6 +80,7 @@ def capture(path, seconds, packets, first_port, servers, device, check=False):
             except subprocess.TimeoutExpired:
                 child.kill()
                 child.wait()
+        child.stderr.close()
     end_before = time.monotonic_ns() // 1000
     ended = time.time()
     end_after = time.monotonic_ns() // 1000

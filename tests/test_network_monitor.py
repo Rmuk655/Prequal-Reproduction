@@ -4,6 +4,8 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import Mock, patch
@@ -95,6 +97,7 @@ class NetworkMonitorTests(unittest.TestCase):
         child.communicate.return_value = ("", "0 packets dropped by kernel")
         with patch.object(network_monitor, "executable", return_value="tcpdump"), \
                 patch.object(network_monitor.subprocess, "Popen", return_value=child), \
+                patch.object(network_monitor, "wait_until_listening", return_value="listening on lo\n"), \
                 patch.object(network_monitor.time, "monotonic_ns",
                              side_effect=[1000000, 1004000, 2000000, 2004000]), \
                 patch.object(network_monitor.time, "time", side_effect=[1000., 1000.001]):
@@ -102,6 +105,45 @@ class NetworkMonitorTests(unittest.TestCase):
         self.assertEqual(result["clock_anchor_monotonic_us"], 1002)
         self.assertEqual(result["clock_anchor_bracket_us"], 4)
         self.assertEqual(result["end_clock_anchor_monotonic_us"], 2002)
+
+    def test_capture_waits_for_slow_startup_before_short_sample_timer(self):
+        script = """
+import signal, sys, time
+time.sleep(.3)
+signal.signal(signal.SIGINT, lambda *_: sys.exit(0))
+print('tcpdump: listening on lo, link-type EN10MB', file=sys.stderr, flush=True)
+time.sleep(10)
+"""
+        popen = subprocess.Popen
+        with patch.object(network_monitor, "executable", return_value="tcpdump"), \
+                patch.object(network_monitor.subprocess, "Popen",
+                             side_effect=lambda command, **kw: popen(
+                                 [sys.executable, "-u", "-c", script], **kw)):
+            result = network_monitor.capture(Path("unused.pcap"), .05, 100, 19000, 2, "lo")
+        self.assertIn("listening on lo", result["capture_log"])
+
+    def test_capture_reports_startup_failure_and_startup_timeout(self):
+        popen = subprocess.Popen
+        for script, expected in (
+            ("import sys; sys.stderr.write('permission denied\\n'); sys.exit(1)",
+             "permission denied"),
+            ("import time; time.sleep(10)", "did not become ready"),
+        ):
+            children = []
+            def launch(command, **kw):
+                child = popen([sys.executable, "-u", "-c", script], **kw)
+                children.append(child)
+                return child
+            ready = network_monitor.wait_until_listening
+            with self.subTest(script=script), \
+                    patch.object(network_monitor, "executable", return_value="tcpdump"), \
+                    patch.object(network_monitor.subprocess, "Popen", side_effect=launch), \
+                    patch.object(network_monitor, "wait_until_listening",
+                                 side_effect=lambda child: ready(child, timeout=.5)):
+                with self.assertRaisesRegex(RuntimeError, expected):
+                    network_monitor.capture(Path("unused.pcap"), .05, 100, 19000, 2, "lo")
+            self.assertIsNotNone(children[0].poll())
+            children[0].stderr.close()
 
     def test_antagonist_overlay_joins_packet_times_and_normalizes_partial_bins(self):
         with tempfile.TemporaryDirectory() as directory:
