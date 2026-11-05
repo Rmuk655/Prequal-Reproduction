@@ -805,6 +805,24 @@ N=10 with calibrated alpha the best lambda is interior (0.3 to 0.7). We have not
 tested whether the fleet size, the alpha value (46 to 53 ms against 75 ms) or the
 short phase explains the difference.
 
+Follow-up tests of those three explanations (p99 in ms; baseline is the run above,
+same seeds where two are shown; all runs 0 failures):
+
+| Test | Linear lambda=0.5 | Linear RIF-only | Prequal |
+|---|---|---|---|
+| Baseline N=10, calibrated alpha (seeds 201 / 202) | 287 / 307 | 337 / 364 | 296 / 308 |
+| Fixed alpha = 75 ms, N=10 (201 / 202) | 305 / 310 | 350 / 393 | not affected |
+| Phase 150 s instead of about 60 s, N=10 (201 / 202) | 334 / 322 | 395 / 393 | 354 / 338 |
+| N=18 fleet, 2 servers per core, 9 slow (201) | 146 | 199 | 141 |
+
+In every variant the lambda=0.5 mix stays below RIF-only (by 13 to 25%) and Prequal
+stays below RIF-only, so the difference from the paper is not explained by the
+calibrated alpha, the short phase or a larger fleet up to 18 servers. N=20 and
+above does not fit on the 10 physical cores we have; N=100 is the paper's size and
+was not tested for this sweep. The runner option `--linear-alpha-us` fixes alpha
+for the first test. Raw output: `results/server-linear-why/` and
+`results/wsl-linear-why/` (not tracked).
+
 ### Staged parameter sweep
 
 ```sh
