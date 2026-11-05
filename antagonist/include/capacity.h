@@ -18,13 +18,14 @@ class Capacity {
   Capacity(double allocation, double burst, unsigned workers, bool enabled,
            uint64_t period_ms, uint64_t seed, uint64_t on_ms = 0, uint64_t off_ms = 0,
            double multiplier = 0, std::string pattern = "exponential",
-           Clock::time_point start = Clock::now());
-  double available(Clock::time_point now = Clock::now());
+           Clock::time_point start = Clock::now(), std::string start_file = {});
+  double available(Clock::time_point now = Clock::now(), bool require_epoch = false);
   // Rates are physical CPU-seconds per wall second, divided equally among workers.
-  double per_worker() { return available() / workers_; }
+  double per_worker() { return available(Clock::now(), true) / workers_; }
 
  private:
   Clock::duration interval();
+  void initialize_schedule(Clock::time_point start);
   std::mutex mutex_;
   std::mt19937_64 random_;
   // Zero multiplier preserves the allocation floor. An explicit multiplier
@@ -32,8 +33,9 @@ class Capacity {
   double constrained_, burst_;
   unsigned workers_;
   bool enabled_, active_;
-  uint64_t on_ms_, off_ms_;
+  uint64_t on_ms_, off_ms_, seed_;
   std::string pattern_;
+  std::string start_file_;
   Clock::time_point started_;
   double phase_ms_ = 0;
   Clock::time_point busy_until_{};

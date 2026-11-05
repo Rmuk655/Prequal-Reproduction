@@ -40,6 +40,14 @@ class AnalysisTests(unittest.TestCase):
                 analysis.plot_figure7(rows, Path(directory), reference_time=False,
                                       display_limit_ms=1250)
                 figure = plt.gcf()
+                bundle = Path(directory) / "figure7-replot.json"
+                saved = json.loads(bundle.read_text())
+                self.assertEqual(saved["options"]["display_limit_ms"], 1250)
+                self.assertEqual(saved["summary"], rows)
+                replay = Path(directory) / "replay"
+                analysis.replot_saved(bundle, replay)
+                self.assertEqual((Path(directory) / "figure7.png").read_bytes(),
+                                 (replay / "figure7.png").read_bytes())
         ax = figure.axes[0]
         self.assertEqual(figure.axes[-1].get_xlabel(), "Latency (ms)")
         self.assertEqual(ax.get_xlim(), (0, 1250))

@@ -264,9 +264,12 @@ time.sleep(10)
         with tempfile.TemporaryDirectory() as directory:
             args.out = Path(directory) / "batch"
             with patch.object(runner, "run", side_effect=lambda a: events.append(a.figure)), \
-                 patch.object(analyze_network, "analyze", side_effect=lambda p: events.append(p.parent.name)):
+                 patch.object(analyze_network, "analyze", side_effect=lambda p: events.append(p.parent.name)), \
+                 patch("experiments.retain_results.compact",
+                       side_effect=lambda p, **kw: events.append("prune-" + p.parent.name)):
                 batch = reproduce_scaled.run(args)
-            self.assertEqual(events, ["6", "7", "figure6", "figure7"])
+            self.assertEqual(events, ["6", "7", "figure6", "figure7",
+                                      "prune-figure6", "prune-figure7"])
             self.assertEqual(batch["status"], "complete")
 
     def test_pool_diagnostics_use_absolute_consistent_axes_and_mark_missing_metrics(self):

@@ -40,6 +40,15 @@ the workload validator's declared tolerances. Missing required diagnostics,
 request failures or out-of-tolerance measurements stop the long run and retain
 both pilot datasets plus `packing-preflight/packing-preflight.json`.
 
+Each trial now publishes one **shared antagonist epoch at the scheduled client
+start**, after backends are ready. Backend schedules wait for the atomically
+published `antagonist-start-us.json` and use its monotonic timestamp, not their
+individual launch times. This removes the unscaled startup-age difference
+between dedicated and packed trials. The screen requires aligned epochs and
+also checks measured antagonist exposure. Historical launch-clock runs remain
+historical; their clocks are not relabelled by reanalysis. Rebuild
+`backend_server` after pulling this change.
+
 This screens **internal packing consistency**, not paper fidelity, all
 100-server effects, WRR-specific report freshness or statistical equivalence.
 Physical quota periods and metrics cadence remain unscaled. A passing small
@@ -364,6 +373,40 @@ MPLBACKEND=Agg python metrics/analysis.py \
 ```
 
 #### Recovering analysis and reducing result storage
+
+Direct `experiments.run_experiment` CLI runs now remove raw request/server CSVs
+and trial captures **after successful analysis**, only when phase summaries
+match all completed trials and Figure 6 plot bundles cover every seed.
+`experiments.reproduce_scaled` defers this until both figures' network analysis
+also succeeds. Matched packing pilots retain their workload/freshness reports
+before pruning their raw rows, including a rejected screen. Use `--keep-raw`
+when further raw-level diagnostics or alternate Figure 6 binning are needed.
+Programmatic `runner.run()` callers retain raw data for their own dependent
+analysis; this prevents breaking sweep drivers that consume rows after return.
+
+Charts, summaries, replot bundles, manifests and diagnostic reports remain.
+Empty per-process logs are removed; logs containing diagnostics are retained.
+Figure 7 supports `metrics.analysis --from-summaries` too, using
+`figure7-replot.json` (exact saved view) or an archived
+`figure7-summary-replot.json` (default summary view). A retained Figure 6 bundle
+supports its saved view, not arbitrary future binning or selection.
+Measurements interrupted before usable summaries are **not deleted**.
+
+Preview cleanup of old local results, then apply it:
+
+```sh
+python -m experiments.retain_results results
+python -m experiments.retain_results results --apply --compress-uncertified
+```
+
+`--prepare-figure6` additionally streams legacy Figure 6 rows into per-seed,
+full-range wall-time plot bundles before pruning. Original chart images are
+never overwritten. Uncertified request files can instead be losslessly
+compressed with verification; backend CSVs stay readable for CPU plots.
+Every processed result receives `retention.json`; cross-result references or
+invalid inputs are explicitly reported and preserved. Do not run archive
+cleanup against active measurements. Pruning is irreversible: new network or
+per-request investigations require `--keep-raw` in the original run.
 
 Before treating a time-scaled run as a faithful workload, audit its physical
 relationships using the saved client and backend measurements:

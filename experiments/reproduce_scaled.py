@@ -62,6 +62,10 @@ def run(args):
         for figure in options:
             analyze(output / f"figure{figure}/manifest.json")
         batch["offline_network_analysis"] = "complete"
+        if not args.keep_raw:
+            from experiments.retain_results import compact
+            for figure in options:
+                compact(output / f"figure{figure}/manifest.json", apply=True)
         batch["status"] = "complete"
     except BaseException as error:
         batch["status"] = "failed"
@@ -84,6 +88,8 @@ def options(argv=None):
     parser.add_argument("--server-cores", type=int)
     parser.add_argument("--skip-workload-preflight", action="store_true",
                         help="explicit unvalidated override of the automatic packing screen")
+    parser.add_argument("--keep-raw", action="store_true",
+                        help="retain raw rows/captures after both statistical and network analysis")
     parser.add_argument("--seeds", type=int, nargs="+", default=[201, 202, 203])
     parser.add_argument("--time-scale", default="auto")
     parser.add_argument("--phase-seconds", type=float, default=30)

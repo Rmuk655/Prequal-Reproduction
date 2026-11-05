@@ -19,6 +19,7 @@ METRIC_NAMES = {
     "server_rif_mean": "mean_server_rif_sampled",
     "client_outstanding_mean": "mean_client_outstanding",
     "cpu_util_cv": "cpu_util_cv",
+    "antagonist_on_fraction": "antagonist_on_fraction",
     "lambda_mean_server_response": "lambda_mean_server_response",
     "antagonist_on_over_tau": "antagonist_on_over_tau",
     "deadline_over_tau": "deadline_over_tau",
@@ -63,6 +64,9 @@ def pilot_options(args, output, packed):
 
 
 def compare(reports):
+    if not all(r.get("antagonist_epoch_aligned") is True
+               for kind in ("reference", "packed") for r in reports[kind]):
+        raise ValueError("matched pilots require antagonist epochs aligned to scheduled client start")
     checks = []
     for policy in POLICIES:
         reference = [p for r in reports["reference"] for p in r["phases"]
@@ -131,6 +135,10 @@ def run(args, output):
         state["status"] = ("passed" if all(c["within_tolerance"] for c in state["checks"])
                            else "rejected")
         runner.write_manifest(path, state)
+        if not getattr(args, "keep_raw", False):
+            from experiments.retain_results import compact
+            for kind in ("reference", "packed"):
+                compact(output / kind / "manifest.json", apply=True)
         if state["status"] != "passed":
             failed = [f'{c["policy"]}:{c["metric"]}' for c in state["checks"]
                       if not c["within_tolerance"]]

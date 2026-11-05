@@ -542,6 +542,28 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
                  "TO/ERR marks a censored repeat.", fontsize=10)
     save_plot(fig, output, "figure7")
     plt.close(fig)
+    with (output / "figure7-replot.json").open("w") as stream:
+        json.dump({"version": 1, "figure": "7", "summary": summary, "options": {
+            "label": label, "display_scale": display_scale, "reference_time": reference_time,
+            "display_limit_ms": display_limit_ms,
+        }}, stream, allow_nan=False)
+        stream.write("\n")
+
+
+def replot_saved(bundle_path, output):
+    bundle = json.loads(Path(bundle_path).read_text())
+    if bundle.get("figure") != "7":
+        return replot_figure6(bundle_path, output)
+    if bundle.get("version") != 1:
+        raise ValueError("unsupported Figure 7 replot bundle version")
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=False)
+    options = bundle.get("options")
+    if options is None:
+        factor = bundle.get("timing", {}).get("factor", 1)
+        options = {"label": bundle["settings"].get("label", ""),
+                   "display_scale": factor, "reference_time": True}
+    plot_figure7(bundle["summary"], output, **options)
 
 
 def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
@@ -611,7 +633,7 @@ if __name__ == "__main__":
     parser.add_argument("manifest", nargs="?")
     parser.add_argument("--out", type=Path, help="new directory for analysis; preserve original plots")
     parser.add_argument("--from-summaries", type=Path, metavar="REPLOT_JSON",
-                        help="redraw an unchanged Figure 6 from its saved replot bundle; no raw CSVs")
+                        help="redraw Figure 6/7 from saved plot inputs; no raw CSVs")
     parser.add_argument("--combine-seeds", action=argparse.BooleanOptionalAction, default=None,
                         help="Figure 6: mean per-seed percentiles with min-max shading (default: on)")
     parser.add_argument("--latency-window-seconds", type=float,
@@ -632,7 +654,7 @@ if __name__ == "__main__":
         )) or args.figure7_max_ms != 1000 / 3:
             parser.error("--from-summaries requires --out and cannot be combined with a manifest "
                          "or plot overrides; changing aggregation requires raw CSVs")
-        replot_figure6(args.from_summaries, args.out)
+        replot_saved(args.from_summaries, args.out)
     else:
         if args.manifest is None:
             parser.error("provide a manifest or --from-summaries")

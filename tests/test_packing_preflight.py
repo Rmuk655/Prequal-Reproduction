@@ -23,7 +23,7 @@ class PackingPreflightTests(unittest.TestCase):
                 row = {metric: 1. for metric, _, _ in preflight.CHECKS}
                 row.update(policy=policy, seed=seed, failures=0,
                            selected_probe_age_over_tau_mean=.2)
-                phases.append({"phases": [row]})
+                phases.append({"phases": [row], "antagonist_epoch_aligned": True})
         return {"reference": phases, "packed": copy.deepcopy(phases)}
 
     def test_matched_pilots_preserve_model_and_only_change_packing_and_clock(self):
@@ -64,6 +64,10 @@ class PackingPreflightTests(unittest.TestCase):
         reports["packed"][0]["phases"][0]["seed"] = 999
         with self.assertRaisesRegex(ValueError, "seed sets"):
             preflight.compare(reports)
+        reports = self.reports()
+        reports["packed"][0]["antagonist_epoch_aligned"] = False
+        with self.assertRaisesRegex(ValueError, "antagonist epochs"):
+            preflight.compare(reports)
 
     def test_preflight_only_and_rejection_never_start_full_measurement(self):
         for rejected in (False, True):
@@ -97,9 +101,11 @@ class PackingPreflightTests(unittest.TestCase):
             for report in assessments[4:]:
                 report["phases"][0]["mean_client_outstanding"] = .01
             with patch.object(runner, "run", return_value={"trials": [0] * 4}), \
+                    patch("experiments.retain_results.compact") as prune, \
                     patch.object(preflight.workload_preflight, "assess", side_effect=assessments):
                 with self.assertRaisesRegex(RuntimeError, "long measurement not started"):
                     preflight.run(args, output)
+                self.assertEqual(prune.call_count, 2)
             state = json.loads((output / "packing-preflight.json").read_text())
             self.assertEqual(state["status"], "rejected")
             self.assertEqual(len(state["reports"]["packed"]), 4)

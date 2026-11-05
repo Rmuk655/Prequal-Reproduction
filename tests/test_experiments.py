@@ -79,7 +79,9 @@ class RunnerTests(unittest.TestCase):
                                            processes, "localhost:19000", phases, 100, 201)
             diagnostic = json.loads((path / "client-timeout.json").read_text())
             budget = json.loads((path / "client-execution.json").read_text())
+            epoch = json.loads((path / "antagonist-start-us.json").read_text())
         self.assertEqual(budget["deadline_monotonic_s"], 102 + 10000 + 5 + 900)
+        self.assertEqual(epoch, 102_000_000)
         child.wait.assert_called_once_with(timeout=10906)
         self.assertEqual(diagnostic["clients"][0]["csv_bytes"], len("partial output"))
         self.assertEqual(diagnostic["clients"][0]["csv_tmp_bytes"], len("unpublished"))
@@ -520,6 +522,8 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         for command in commands:
             self.assertEqual(command[command.index("--retain-latency") + 1], "true")
             self.assertEqual(command[command.index("--work-conserving") + 1], "true")
+            self.assertEqual(command[command.index("--antagonist-start-file") + 1],
+                             Path("unused") / "antagonist-start-us.json")
 
     def test_logical_clients_share_processes_without_multiplying_offered_load(self):
         args = runner.options(["--out", "unused", "--clients", "25", "--client-processes", "10",

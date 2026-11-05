@@ -34,7 +34,8 @@ class WorkloadPreflightTests(unittest.TestCase):
                 writer.writeheader()
                 writer.writerows(rows)
             (root / "server-0.csv").write_text(
-                "elapsed_us,cpu_us,rif\n0,0,2\n1000000,250000,2\n2000000,500000,0\n"
+                "elapsed_us,cpu_us,rif,available\n"
+                "0,0,2,.25\n1000000,250000,2,.25\n2000000,500000,0,1\n"
             )
             manifest = {
                 "status": "complete", "settings": {
@@ -44,6 +45,7 @@ class WorkloadPreflightTests(unittest.TestCase):
                 },
                 "timing": {"factor": 2}, "deadline_us": 1000000,
                 "calibration": {"calibrated_expected_cpu_us": 25000},
+                "antagonist_on_capacity": .25,
                 "trials": [{
                     "path": str(root), "seed": 201, "warmup_s": .5, "start_us": 0,
                     "server_starts_us": [0], "phases": [{
@@ -60,6 +62,7 @@ class WorkloadPreflightTests(unittest.TestCase):
             self.assertEqual(row["mean_client_outstanding"], .5)
             self.assertEqual(row["mean_server_rif_sampled"], 2)
             self.assertEqual(row["work_cpu_in_allocations"], 1)
+            self.assertEqual(row["antagonist_on_fraction"], 1)
             self.assertEqual(row["lambda_mean_server_response"], 1.25)
             self.assertEqual(row["p50_reference_ms"], 375)
             self.assertEqual(row["selected_local_zero_fraction"], .5)

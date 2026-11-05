@@ -40,7 +40,8 @@ void run_work(uint64_t cost_us, antagonist::Capacity& capacity,
   // Keep hash updates observable so the compiler cannot remove the CPU work.
   volatile uint64_t state = hash;
   while (remaining_ns > 0) {
-    const double rate = pacer ? capacity.available() : capacity.per_worker();
+    const double rate = pacer ? capacity.available(antagonist::Capacity::Clock::now(), true)
+                             : capacity.per_worker();
     // Measure up to 100 CPU microseconds, then check available capacity again.
     const uint64_t slice = static_cast<uint64_t>(std::min(remaining_ns, 100000.L));
     const auto began = std::chrono::steady_clock::now();

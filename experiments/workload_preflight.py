@@ -25,7 +25,8 @@ def assess(manifest_path, trial_index=0):
     samples = [RequestSamples(manifest["deadline_us"]) for _ in intervals]
     totals = [dict(successes=0, service_us=0., response_us=0., client_area_us=0.,
                    local_observations=0, local_zero=0, tied=0, ties=0,
-                   server_rif_area=0., cpu_us=0.) for _ in intervals]
+                   server_rif_area=0., cpu_us=0., antagonist_on_area=0.,
+                   available_observations=True) for _ in intervals]
     distributions = [{key: array("d") for key in ("service", "queue", "probe_age")}
                      for _ in intervals]
     fleet_cpu = [[] for _ in intervals]
@@ -75,19 +76,27 @@ def assess(manifest_path, trial_index=0):
                 time = (trial["server_starts_us"][server] + int(record["elapsed_us"])
                         - trial["start_us"]) / 1e6
                 cpu, rif = int(record["cpu_us"]), int(record["rif"])
+                available = float(record["available"]) if "available" in record else None
                 first = time if first is None else first
                 last = time
                 if previous is not None:
-                    before, before_cpu, before_rif = previous
+                    before, before_cpu, before_rif, before_available = previous
                     if time <= before or cpu < before_cpu:
                         raise ValueError(f"nonmonotonic backend metrics: {path}")
                     for index, ((start, end), total) in enumerate(zip(intervals, totals)):
                         overlap = max(0, min(time, end) - max(before, start))
                         total["server_rif_area"] += before_rif * overlap
+                        constrained = manifest.get("antagonist_on_capacity")
+                        if overlap and (before_available is None or constrained is None):
+                            total["available_observations"] = False
+                        elif overlap:
+                            total["antagonist_on_area"] += (
+                                before_available <= constrained * 1.001
+                            ) * overlap
                         used = (cpu - before_cpu) * overlap / (time - before)
                         total["cpu_us"] += used
                         server_cpu[index] += used
-                previous = time, cpu, rif
+                previous = time, cpu, rif, available
         if first is None or any(first > start or last < end for start, end in intervals):
             raise ValueError(f"backend metrics do not cover measurement windows: {path}")
         for used, values in zip(server_cpu, fleet_cpu):
@@ -144,6 +153,9 @@ def assess(manifest_path, trial_index=0):
             ),
             "cpu_util_cv": (statistics.pstdev(worker_cpu) / mean_worker_cpu
                             if mean_worker_cpu > 0 else None),
+            "antagonist_on_fraction": total["antagonist_on_area"] / (
+                duration * settings["servers"]
+            ) if total["available_observations"] else None,
             "service_norm_mean": mean_service / tau if tau is not None else None,
             "service_norm_p90": percentiles["service"][1] / tau if tau is not None else None,
             "queue_norm_p99": percentiles["queue"][2] / tau if tau is not None else None,
@@ -164,6 +176,7 @@ def assess(manifest_path, trial_index=0):
     return {
         "manifest": str(manifest_path), "manifest_status": manifest["status"],
         "trial_index": trial_index, "workers_per_backend": settings["workers"],
+        "antagonist_epoch_aligned": trial.get("antagonist_start_us") == trial["start_us"],
         "allocation_cores": settings["allocation"], "phases": result,
         "validation": "not established: compare these measurements with a declared reference workload",
         "notes": [

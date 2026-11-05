@@ -5,7 +5,25 @@
 #include "work.h"
 
 #include <cmath>
+#include <cstdio>
+#include <fstream>
 #include <thread>
+#include <unistd.h>
+
+namespace {
+struct EpochFile {
+  std::string path;
+  EpochFile() {
+    char name[] = "/tmp/prequal_epoch_XXXXXX";
+    const int fd = ::mkstemp(name);
+    if (fd < 0) throw std::runtime_error("could not create epoch test file");
+    ::close(fd);
+    path = name;
+    std::remove(path.c_str());
+  }
+  ~EpochFile() { std::remove(path.c_str()); }
+};
+}
 
 TEST(query_extended_wire_contract) {
   const auto f = wire::make_query_resp(42, wire::Status::OK, 987654, 7, 123456);
@@ -163,6 +181,45 @@ TEST(embedded_antagonist_independent_capacity_intervals) {
 
   CHECK(active);
   CHECK(inactive);
+}
+
+TEST(shared_epoch_removes_launch_offset_and_preserves_time_scaled_antagonist_trace) {
+  using Clock = antagonist::Capacity::Clock;
+  const auto start = Clock::time_point(std::chrono::seconds(10));
+  for (const std::string pattern : {"exponential", "periodic", "taper", "ramp", "poisson"}) {
+    EpochFile epoch;
+    antagonist::Capacity dedicated(.25, 1, 10, true, 1000, 43, 2000, 8000, 0,
+                                    pattern, Clock::time_point(std::chrono::seconds(1)), epoch.path);
+    antagonist::Capacity packed(.025, .1, 10, true, 10000, 43, 20000, 80000, 0,
+                                 pattern, Clock::time_point(std::chrono::seconds(7)), epoch.path);
+    antagonist::Capacity expected(.25, 1, 10, true, 1000, 43, 2000, 8000, 0, pattern, start);
+    CHECK_EQ(dedicated.available(start - std::chrono::milliseconds(1)), 1.);
+    CHECK_EQ(packed.available(start - std::chrono::milliseconds(1)), .1);
+    CHECK_THROWS(dedicated.available(start, true));
+    { std::ofstream stream(epoch.path); stream << "10000000\n"; }
+    CHECK_EQ(dedicated.available(start - std::chrono::milliseconds(1)), 1.);
+    CHECK_EQ(packed.available(start - std::chrono::milliseconds(1)), .1);
+    CHECK_THROWS(dedicated.available(start - std::chrono::milliseconds(1), true));
+    for (int i = 0; i < 600; ++i) {
+      const auto reference_time = start + std::chrono::milliseconds(i * 50);
+      const double reference = dedicated.available(reference_time);
+      CHECK_EQ(reference, expected.available(reference_time));
+      CHECK(std::abs(packed.available(start + std::chrono::milliseconds(i * 500))
+                     - reference * .1) < 1e-12);
+    }
+  }
+}
+
+TEST(shared_epoch_rejects_malformed_and_out_of_range_publications) {
+  using Clock = antagonist::Capacity::Clock;
+  EpochFile epoch;
+  antagonist::Capacity capacity(.25, 1, 10, true, 1000, 43, 2000, 8000, 0,
+                                 "exponential", Clock::time_point{}, epoch.path);
+  for (const std::string text : {"not-an-epoch", "0", "-1", "18446744073709551615",
+                                  "10000000 extra"}) {
+    { std::ofstream stream(epoch.path); stream << text; }
+    CHECK_THROWS(capacity.available(Clock::time_point(std::chrono::seconds(10))));
+  }
 }
 
 TEST(real_work_cpu_budget_and_capacity_pacing) {

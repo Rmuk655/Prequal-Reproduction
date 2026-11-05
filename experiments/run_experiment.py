@@ -402,6 +402,7 @@ def start_servers(args, directory, topology, processes, antagonist=True, seed=No
             ROOT / "build/backend/backend_server", "--host", "127.0.0.1", "--port", port,
             "--workers", args.workers, "--allocation", args.allocation, "--burst", args.burst,
             "--antagonist", str(antagonist).lower(),
+            "--antagonist-start-file", directory / "antagonist-start-us.json",
             "--antagonist-on-ms", int(args.antagonist_on_ms),
             "--antagonist-off-ms", int(args.antagonist_off_ms),
             "--antagonist-multiplier", args.antagonist_multiplier,
@@ -483,6 +484,7 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
     duration = phases[-1]["end_s"]
     grace = client_exit_grace(args, duration)
     start_us = time.monotonic_ns() // 1000 + 2_000_000
+    write_manifest(directory / "antagonist-start-us.json", start_us)
     schedule = ",".join(f'{p["start_s"]:.6f}:{p["policy"]}' for p in phases)
     clients, commands = [], []
     process_count = args.client_processes or args.clients
@@ -666,7 +668,8 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
         cpu_after = resource.getrusage(resource.RUSAGE_CHILDREN)
         client_cpu = cpu_after.ru_utime + cpu_after.ru_stime - cpu_before.ru_utime - cpu_before.ru_stime
     return {
-        "path": str(directory), "start_us": start, "server_starts_us": starts,
+        "path": str(directory), "start_us": start, "antagonist_start_us": start,
+        "server_starts_us": starts,
         "repeat": repeat, "seed": seed, "warmup_s": args.warmup_seconds, "phases": phases,
         "client_cpu_seconds": client_cpu, "client_wall_seconds": client_wall,
         "commands": server_commands + client_commands,
@@ -797,6 +800,7 @@ def run(args, calibration=None):
         "topology": topology,
         "deadline_us": args.request_timeout_ms * 1000, "trials": [], "status": "calibrating",
         "measurement": "actual work-thread CPU; antagonist limits CPU availability but burns no CPU",
+        "antagonist_clock": "shared scheduled client start; monotonic microseconds",
         "comparison": ("CI shared-core fallback, not a performance reproduction"
                        if topology.get("shared_core_fallback") else
                        "shared-core cgroup experiment, not independent machine isolation"
@@ -945,6 +949,8 @@ def options(argv=None):
                         help="run matched packing pilots without starting the full measurement")
     parser.add_argument("--skip-workload-preflight", action="store_true",
                         help="explicit unvalidated override of the automatic packing screen")
+    parser.add_argument("--keep-raw", action="store_true",
+                        help="retain request/server CSVs after CLI analysis (default: summaries only)")
     parser.add_argument("--allow-shared-cores", action="store_true",
                         help="CI-only unisolated backend/client CPU sharing; not a performance reproduction")
     parser.add_argument("--server-cores", type=int,
@@ -1043,7 +1049,11 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
-        run(options())
+        args = options()
+        run(args)
+        if not args.keep_raw and not args.preflight_only:
+            from experiments.retain_results import compact
+            compact(Path(args.out) / "manifest.json", apply=True)
     except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
         print(f"experiment failed: {error}", file=sys.stderr)
         sys.exit(1)
