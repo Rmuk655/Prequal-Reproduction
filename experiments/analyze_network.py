@@ -1,7 +1,8 @@
 """Offline RPC/pool diagnostics. Run only after all experiment measurements finish."""
 
 import argparse
-from collections import Counter, defaultdict
+from array import array
+from collections import Counter
 from contextlib import ExitStack
 import csv
 import hashlib
@@ -142,11 +143,88 @@ def decode_capture(metadata, output, query_events=False):
     return result
 
 
+class DiagnosticPhase:
+    """Retain only typed columns needed by this policy's diagnostics."""
+
+    WRR_FIELDS = ("wrr_selected_weight", "wrr_selected_weight_share",
+                  "wrr_weights_cv", "wrr_static_fallback")
+
+    def __init__(self, policy):
+        pooled = policy in ("prequal", "linear", "c3")
+        self.age_key = ("wrr_weight_report_age_us" if policy == "wrr" else
+                        "selected_probe_age_us" if pooled else "selected_cache_age_us")
+        fields = {"scheduled_us": "Q", "server": "q", "selected_probe_uses": "q"}
+        if pooled:
+            fields.update({"dispatch_us": "Q", "logical_client": "Q", "pool_occupancy": "q",
+                           "pool_fallback": "q", "pool_expired_total": "Q"})
+        if policy == "wrr":
+            fields.update({key: "q" if key == "wrr_static_fallback" else "d"
+                           for key in self.WRR_FIELDS})
+        self.columns = {key: array(kind) for key, kind in fields.items()}
+        self.ages = array("d")
+        self.missing_wrr_fields = set()
+
+    def add(self, record):
+        for key, values in self.columns.items():
+            if key in self.WRR_FIELDS:
+                if key not in record:
+                    self.missing_wrr_fields.add(key)
+                value = record.get(key, -1)
+            elif key == "selected_probe_uses":
+                value = record.get(key, -1)
+            else:
+                value = record[key]
+            values.append(float(value) if values.typecode == "d" else int(value))
+        age = float(record.get(self.age_key, -1))
+        if age >= 0:
+            self.ages.append(age / 1000)
+
+    def arrays(self):
+        """Zero-copy views after collection; appends require releasing the views."""
+        result = {key: np.frombuffer(values, dtype={
+            "d": np.float64, "q": np.int64, "Q": np.uint64,
+        }[values.typecode]) for key, values in self.columns.items()}
+        if ("wrr_selected_weight" in result
+                and np.any(result["wrr_selected_weight"] >= 0) and self.missing_wrr_fields):
+            raise ValueError(f"recorded WRR diagnostics missing fields: {sorted(self.missing_wrr_fields)}")
+        return result
+
+
+def second_groups(scheduled_us):
+    seconds = scheduled_us // 1000000
+    order = np.argsort(seconds, kind="stable")
+    boundaries = np.flatnonzero(np.diff(seconds[order])) + 1
+    return {int(seconds[indices[0]]): indices for indices in np.split(order, boundaries)}
+
+
+def expiry_counts(rows):
+    order = np.lexsort((rows["pool_expired_total"], rows["dispatch_us"], rows["logical_client"]))
+    expiry = Counter()
+    previous_client = previous_total = None
+    for index in order:
+        client = int(rows["logical_client"][index])
+        total = int(rows["pool_expired_total"][index])
+        if client == previous_client:
+            if total < previous_total:
+                raise ValueError("pool expiry counter decreased within a client phase")
+            expiry[int(rows["dispatch_us"][index]) // 1000000] += total - previous_total
+        previous_client, previous_total = client, total
+    return expiry
+
+
 def analyze_trial(trial, output, pool_size=None):
     spec = importlib.util.spec_from_file_location("analysis", ROOT / "metrics/analysis.py")
     analysis = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(analysis)
-    records = analysis.read_requests(trial["path"])
+    phases = [DiagnosticPhase(phase["policy"]) for phase in trial["phases"]]
+    intervals = [(phase["start_s"] + trial["warmup_s"], phase["end_s"], phase["policy"])
+                 for phase in trial["phases"]]
+    print(f'Network diagnostics: {trial["path"]}; streaming client CSVs', flush=True)
+    for record in analysis.iter_requests(trial["path"]):
+        scheduled_us = int(record["scheduled_us"])
+        for (start, end, policy), measured in zip(intervals, phases):
+            if start * 1e6 <= scheduled_us < end * 1e6 and record["policy"] == policy:
+                measured.add(record)
     report = {"trial": trial["path"], "seed": trial["seed"], "phases": [],
               "transport_counter_scope": "Whole client lifetime, including startup, warmup and drain; "
                                          "not phase-specific rates",
@@ -165,14 +243,14 @@ def analyze_trial(trial, output, pool_size=None):
                 raise ValueError(f"missing transport counters in {path}")
             for key, value in zip(keys, match.groups()):
                 report["lifetime_transport_counters"][key] += int(value)
-    for phase in trial["phases"]:
-        rows = [r for r in records if r["policy"] == phase["policy"] and
-                (phase["start_s"]+trial["warmup_s"])*1e6 <= int(r["scheduled_us"]) < phase["end_s"]*1e6]
-        if not rows:
+    for index, phase in enumerate(trial["phases"]):
+        measured = phases[index]
+        rows = measured.arrays()
+        requests = len(rows["scheduled_us"])
+        if not requests:
             raise ValueError(f"empty diagnostic phase: {phase}")
-        grouped = defaultdict(list)
-        for row in rows:
-            grouped[int(row["scheduled_us"])//1000000].append(row)
+        print(f'  {phase["policy"]} {phase["load"]:.0%}: {requests} requests', flush=True)
+        grouped = second_groups(rows["scheduled_us"])
         times = sorted(grouped)
         captures = []
         for path in sorted(output.glob(f'network-{phase["policy"]}-*.json')):
@@ -200,10 +278,14 @@ def analyze_trial(trial, output, pool_size=None):
             rpc_axis.ticklabel_format(axis="both", style="plain", useOffset=False)
         else:
             fig, axes = plt.subplots(2, 2, figsize=(12, 7), constrained_layout=True)
-        counts = Counter(int(r["server"]) for r in rows if int(r["server"]) >= 0)
+        counts = Counter(map(int, rows["server"][rows["server"] >= 0]))
         servers = len(trial.get("server_starts_us", [])) or max(counts, default=0) + 1
         start_s, end_s = phase["start_s"] + trial["warmup_s"], phase["end_s"]
-        means, medians = routing_rates(rows, start_s, end_s, servers)
+        means, medians = routing_rates(
+            ({"server": server, "scheduled_us": scheduled}
+             for server, scheduled in zip(rows["server"], rows["scheduled_us"])),
+            start_s, end_s, servers,
+        )
         axes[0, 0].bar(range(servers), means, label="Mean over full post-warmup window")
         axes[0, 0].plot(range(servers), medians, "o", markersize=3, color="tab:orange",
                         label="Median over complete one-second bins")
@@ -212,11 +294,9 @@ def analyze_trial(trial, output, pool_size=None):
         axes[0, 0].legend(fontsize=8)
         pooled = phase["policy"] in ("prequal", "linear", "c3")
         wrr = phase["policy"] == "wrr"
-        wrr_recorded = wrr and any(float(r.get("wrr_selected_weight", -1)) >= 0 for r in rows)
-        age_key = ("wrr_weight_report_age_us" if wrr else
-                   "selected_probe_age_us" if pooled else "selected_cache_age_us")
-        ages = [float(r.get(age_key, -1))/1000 for r in rows if float(r.get(age_key, -1)) >= 0]
-        if ages:
+        wrr_recorded = wrr and bool(np.any(rows["wrr_selected_weight"] >= 0))
+        ages = np.frombuffer(measured.ages, dtype=np.float64)
+        if len(ages):
             axes[0, 1].hist(ages, bins=40)
         else:
             axes[0, 1].text(.5, .5, "Selected report age not recorded" if phase["policy"] == "wrr"
@@ -228,31 +308,19 @@ def analyze_trial(trial, output, pool_size=None):
                        title="Age of telemetry used for WRR weights" if wrr else
                        "Pool/cache age (not TCP retransmissions)")
         if pooled:
-            axes[1, 0].plot(times, [np.mean([int(r["pool_occupancy"]) for r in grouped[t]]) for t in times])
-            capacity = pool_size if pool_size is not None else max(int(r["pool_occupancy"]) for r in rows)
+            axes[1, 0].plot(times, [np.mean(rows["pool_occupancy"][grouped[t]]) for t in times])
+            capacity = pool_size if pool_size is not None else int(np.max(rows["pool_occupancy"]))
             capacity = max(1, capacity)
             axes[1, 0].set_ylim(0, capacity * 1.05)
             axes[1, 0].set_yticks(np.linspace(0, capacity, 5))
             axes[1, 0].set(xlabel="Trial seconds", ylabel="Mean pool occupancy")
             axes[1, 1].plot(times, [
-                np.mean([int(r["selected_probe_uses"]) > 0 for r in grouped[t]]) for t in times],
+                np.mean(rows["selected_probe_uses"][grouped[t]] > 0) for t in times],
                 label="Previously used selected probe")
             axes[1, 1].plot(times, [
-                np.mean([int(r["pool_fallback"]) for r in grouped[t]]) for t in times], label="Pool fallback")
+                np.mean(rows["pool_fallback"][grouped[t]]) for t in times], label="Pool fallback")
             axes[1, 1].legend()
-            observations = defaultdict(list)
-            for row in rows:
-                observations[int(row["logical_client"])].append(
-                    (int(row["dispatch_us"]), int(row["pool_expired_total"])))
-            expiry = Counter()
-            for client_rows in observations.values():
-                previous = None
-                for dispatch, total in sorted(client_rows):
-                    if previous is not None:
-                        if total < previous:
-                            raise ValueError("pool expiry counter decreased within a client phase")
-                        expiry[dispatch // 1000000] += total - previous
-                    previous = total
+            expiry = expiry_counts(rows)
             expiry_axis = axes[1, 0].twinx()
             expiry_axis.plot(sorted(expiry), [expiry[t] for t in sorted(expiry)],
                              color="tab:red", alpha=.6)
@@ -261,19 +329,19 @@ def analyze_trial(trial, output, pool_size=None):
             expiry_axis.ticklabel_format(axis="both", style="plain", useOffset=False)
             axes[1, 1].set_ylim(0, 1)
         elif wrr_recorded:
-            weights = [np.mean([float(r["wrr_selected_weight"]) for r in grouped[t]]) for t in times]
+            weights = [np.mean(rows["wrr_selected_weight"][grouped[t]]) for t in times]
             axes[1, 0].plot(times, weights, label="Mean selected effective weight")
             axes[1, 0].set(xlabel="Trial seconds", ylabel="Selected weight (local normalized units)",
                            title="WRR selection-sampled weight history")
             share_axis = axes[1, 0].twinx()
             share_axis.plot(times, [
-                np.mean([float(r["wrr_selected_weight_share"]) for r in grouped[t]])
+                np.mean(rows["wrr_selected_weight_share"][grouped[t]])
                 for t in times], color="tab:orange")
             share_axis.set(ylabel="Mean selected weight / healthy weight sum", ylim=(0, 1))
             share_axis.ticklabel_format(axis="both", style="plain", useOffset=False)
             axes[1, 0].set_ylim(bottom=0)
             axes[1, 1].plot(times, [
-                np.mean([float(r["wrr_weights_cv"]) for r in grouped[t]]) for t in times],
+                np.mean(rows["wrr_weights_cv"][grouped[t]]) for t in times],
                 label="Mean healthy-weight CV")
             axes[1, 1].set(title="Weight spread and static fallback", ylabel="Weight CV",
                            xlabel="Trial seconds", ylim=(0, None))
@@ -281,9 +349,9 @@ def analyze_trial(trial, output, pool_size=None):
             fractions = []
             fallback_times = []
             for t in times:
-                flags = [int(r["wrr_static_fallback"]) for r in grouped[t]
-                         if int(r["wrr_static_fallback"]) >= 0]
-                if flags:
+                flags = rows["wrr_static_fallback"][grouped[t]]
+                flags = flags[flags >= 0]
+                if len(flags):
                     fallback_times.append(t)
                     fractions.append(np.mean(flags))
             fallback_axis.plot(fallback_times, fractions, color="tab:orange",
@@ -304,12 +372,12 @@ def analyze_trial(trial, output, pool_size=None):
         for ax in axes.flat:
             if ax.has_data():
                 ax.ticklabel_format(axis="both", style="plain", useOffset=False)
-        reused = sum(int(r.get("selected_probe_uses", -1)) > 0 for r in rows)
-        item = {"policy": phase["policy"], "load": phase["load"], "requests": len(rows),
+        reused = int(np.count_nonzero(rows["selected_probe_uses"] > 0))
+        item = {"policy": phase["policy"], "load": phase["load"], "requests": requests,
                 "reused_probe_selections": reused,
                 "observed_expiry_removals": sum(expiry.values()) if pooled else None,
-                "selected_age_p50_ms": float(np.median(ages)) if ages else None,
-                "selected_age_p99_ms": float(np.percentile(ages, 99)) if ages else None,
+                "selected_age_p50_ms": float(np.median(ages)) if len(ages) else None,
+                "selected_age_p99_ms": float(np.percentile(ages, 99)) if len(ages) else None,
                 "routing_counts": dict(counts),
                 "routing_mean_qps": means.tolist(), "routing_median_1s_qps": medians.tolist(),
                 "routing_window_wall_s": end_s - start_s,
@@ -325,27 +393,27 @@ def analyze_trial(trial, output, pool_size=None):
                                 "within the selecting client. Weight-report age tracks the report "
                                 "actually used at recomputation, not the latest received report.")
             if wrr_recorded:
-                item["mean_selected_weight"] = float(np.mean([
-                    float(r["wrr_selected_weight"]) for r in rows]))
-                flags = [int(r["wrr_static_fallback"]) for r in rows
-                         if int(r["wrr_static_fallback"]) >= 0]
-                item["static_fallback_fraction"] = float(np.mean(flags)) if flags else None
+                item["mean_selected_weight"] = float(np.mean(rows["wrr_selected_weight"]))
+                flags = rows["wrr_static_fallback"]
+                flags = flags[flags >= 0]
+                item["static_fallback_fraction"] = float(np.mean(flags)) if len(flags) else None
         report["phases"].append(item)
         fig.suptitle(f'{phase["policy"]}, {phase["load"]:.0%}, seed {trial["seed"]}; diagnostic run')
         fig.savefig(output / f'{phase["policy"]}-{phase["load"]:g}-diagnostics.png', dpi=150)
         fig.savefig(output / f'{phase["policy"]}-{phase["load"]:g}-pool-routing.png', dpi=150)
         plt.close(fig)
+        phases[index] = None
     (output / "transport-pool-summary.json").write_text(json.dumps(report, indent=2) + "\n")
     return report
 
 
-def analyze(manifest_path):
+def analyze(manifest_path, output=None):
     manifest_path = Path(manifest_path)
     manifest = json.loads(manifest_path.read_text())
     if manifest["status"] != "complete":
         raise ValueError("offline diagnostics require completed measurements")
-    root = manifest_path.parent / "network-analysis"
-    root.mkdir(exist_ok=False)
+    root = manifest_path.parent / "network-analysis" if output is None else Path(output)
+    root.mkdir(parents=True, exist_ok=False)
     for trial in manifest["trials"]:
         output = root / Path(trial["path"]).name
         output.mkdir()
@@ -358,7 +426,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", type=Path, nargs="?")
     parser.add_argument("--capture", type=Path, help="decode one saved .capture.json using Lua only")
-    parser.add_argument("--out", type=Path, help="new output file prefix for --capture")
+    parser.add_argument("--out", type=Path,
+                        help="new diagnostic directory, or output file prefix for --capture")
     args = parser.parse_args()
     if args.capture:
         if args.manifest or args.out is None:
@@ -373,7 +442,7 @@ if __name__ == "__main__":
                           "chart": str(args.out.with_suffix(".png")),
                           "csv": str(args.out.with_suffix(".csv")),
                           "provenance": str(args.out.with_suffix(".json"))}, indent=2))
-    elif args.manifest and args.out is None:
-        analyze(args.manifest)
+    elif args.manifest:
+        analyze(args.manifest, output=args.out)
     else:
         parser.error("provide a manifest or --capture FILE --out PREFIX")

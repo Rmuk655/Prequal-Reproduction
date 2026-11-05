@@ -323,6 +323,29 @@ Statistics, warmup boundaries, failure penalties and equal seed weighting are
 unchanged. This applies to the main Figure 6/7 analysis; other per-request
 diagnostic scripts may still materialize rows.
 
+Network diagnostics also stream the client CSVs, retaining only policy-specific
+8-byte numeric columns rather than full request dictionaries. Exact report-age
+percentiles and the existing per-second means are unchanged. Stable numeric
+sorting preserves each client's dispatch-ordered expiry deltas, including
+dispatch ties and exclusion of its first observation. Memory still scales with
+the numeric observations; it is not constant-memory analysis.
+
+If network analysis was interrupted, preserve its partial directory and rerun
+into a new one after stopping the old analyzer:
+
+```sh
+RUN="$HOME/prequal-results/reproduction-100x100-YOUR-TIMESTAMP"
+python -u -m experiments.analyze_network "$RUN/figure6/manifest.json" \
+  --out "$RUN/figure6-network-recovered-$(date +%Y%m%d-%H%M%S)"
+```
+
+The same command accepts `figure7/manifest.json`. Each trial gets diagnostic
+PNGs and `transport-pool-summary.json`; saved captures are decoded with TShark.
+This starts no measurements and never modifies the original manifest or raw
+data. The manifest must already be `complete`; an interrupted measurement run
+must not be relabelled complete just to bypass this check. Progress messages
+identify the trial being streamed and each phase being plotted.
+
 If measurements completed but analysis crashed, use the saved **figure-level**
 manifest, not `batch.json`. No calibration or experiment processes are started:
 
@@ -358,7 +381,8 @@ Nothing is automatically deleted or downsampled.
 For lossless space reduction, after all experiments and offline diagnostics
 finish, client CSVs can be compressed with `gzip` (for example,
 `gzip -- "$RUN/figure6/ramp-r0/client-0.csv"`). The main analysis reads
-`client-*.csv.gz` directly with the same validation, including gzip integrity.
+`client-*.csv.gz` directly with the same validation, including gzip integrity;
+network diagnostics use the same streaming reader.
 Do not keep both the plain and compressed copy of a client CSV in a trial:
 analysis rejects duplicates rather than double-counting them. Other diagnostic
 scripts are not guaranteed to support compressed inputs; retain raw files or

@@ -1,4 +1,5 @@
 import csv
+import gzip
 import json
 from pathlib import Path
 import shutil
@@ -326,6 +327,89 @@ time.sleep(10)
         self.assertEqual(phase["selected_age_p50_ms"], 200)
         self.assertEqual(phase["static_fallback_fraction"], 0)
         plt.close(figure)
+
+    def test_compact_expiry_sort_preserves_client_boundaries_and_dispatch_ties(self):
+        phase = analyze_network.DiagnosticPhase("prequal")
+        observations = [(0, 2000000, 5), (1, 2100000, 12), (0, 1000000, 1),
+                        (1, 1100000, 10), (0, 2000000, 3)]
+        for client, dispatch, total in observations:
+            phase.add({
+                "scheduled_us": dispatch, "server": 0, "logical_client": client,
+                "dispatch_us": dispatch, "pool_occupancy": 16, "pool_fallback": 0,
+                "selected_probe_uses": 1, "pool_expired_total": total,
+            })
+        rows = phase.arrays()
+        self.assertEqual(analyze_network.expiry_counts(rows), {2: 6})
+        groups = analyze_network.second_groups(rows["scheduled_us"])
+        self.assertEqual(list(groups[2]), [0, 1, 4])
+        del rows
+        phase.add({
+            "scheduled_us": 3000000, "server": 0, "logical_client": 0,
+            "dispatch_us": 3000000, "pool_occupancy": 16, "pool_fallback": 0,
+            "pool_expired_total": 0,
+        })
+        with self.assertRaisesRegex(ValueError, "counter decreased"):
+            analyze_network.expiry_counts(phase.arrays())
+
+    def test_network_recovery_uses_fresh_output_and_streams_compressed_requests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            trial_path = root / "ramp-r0"
+            trial_path.mkdir()
+            (trial_path / "client-0.log").write_text(
+                "probes sent=3\nprobe_replies received=2 failed=1\n"
+                "telemetry sent=4 received=4 failed=0\n")
+            fields = ["policy", "scheduled_us", "server", "selected_cache_age_us"]
+            with gzip.open(trial_path / "client-0.csv.gz", "wt", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(fields)
+                writer.writerows([
+                    ["random", 250000, 0, 9000000],  # Warmup is excluded.
+                    ["random", 1750000, 0, 100000],
+                    ["random", 750000, -1, -1],
+                    ["random", 2750000, 1, 300000],
+                ])
+            manifest = {
+                "status": "complete", "settings": {"pool_size": 16},
+                "trials": [{
+                    "path": str(trial_path), "seed": 201, "warmup_s": .5,
+                    "server_starts_us": [0, 0, 0], "phases": [{
+                        "policy": "random", "load": .7, "start_s": 0, "end_s": 3,
+                    }],
+                }],
+            }
+            path = root / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            old_output = root / "network-analysis"
+            old_output.mkdir()
+            sentinel = old_output / "partial.txt"
+            sentinel.write_text("preserve previous output")
+            with self.assertRaises(FileExistsError):
+                analyze_network.analyze(path)
+            with patch.object(analyze_network.plt.Figure, "savefig"):
+                analyze_network.analyze(path, output=root / "recovered")
+            report = json.loads((root / "recovered/ramp-r0/transport-pool-summary.json").read_text())
+            phase = report["phases"][0]
+            self.assertEqual(phase["requests"], 3)
+            self.assertEqual(phase["routing_counts"], {"0": 1, "1": 1})
+            self.assertEqual(phase["routing_mean_qps"], [.4, .4, 0])
+            self.assertEqual(phase["routing_median_1s_qps"], [.5, 0, 0])
+            self.assertEqual(phase["selected_age_p50_ms"], 200)
+            self.assertEqual(phase["selected_age_p99_ms"], 298)
+            self.assertEqual(report["lifetime_transport_counters"]["probe_failed"], 1)
+            self.assertEqual(sentinel.read_text(), "preserve previous output")
+            self.assertEqual(json.loads(path.read_text()), manifest)
+            manifest["status"] = "failed"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "completed measurements"):
+                analyze_network.analyze(path, output=root / "incomplete")
+            self.assertFalse((root / "incomplete").exists())
+
+    def test_recorded_wrr_diagnostics_do_not_hide_missing_fields(self):
+        phase = analyze_network.DiagnosticPhase("wrr")
+        phase.add({"scheduled_us": 1, "server": 0, "wrr_selected_weight": 1})
+        with self.assertRaisesRegex(ValueError, "missing fields"):
+            phase.arrays()
 
     @unittest.skipUnless(shutil.which("tshark"), "optional native TShark is not installed")
     def test_decoder_reassembles_all_rpc_types_and_handles_duplicate_segments_and_custom_ports(self):

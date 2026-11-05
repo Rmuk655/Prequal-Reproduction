@@ -233,7 +233,8 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             data = Path(directory) / "data"
             data.mkdir()
             args = runner.options(["--out", str(Path(directory) / "run"), "--figure", "6",
-                                   "--loads", ".2", ".4", "--repeats", "1", "--no-plot"])
+                                   "--loads", ".2", ".4", "--repeats", "1", "--no-plot",
+                                   "--client-processes", "1"])
             def trial(args, output, topology, phases, alpha, repeat, name):
                 with (data / "client-0.csv").open("w") as stream:
                     writer = csv.DictWriter(
