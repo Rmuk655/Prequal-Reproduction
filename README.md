@@ -69,6 +69,7 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
 | Extension (Hari) | Not started | See below. |
 | Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
+| Adaptive probe timeout under delay and loss (Hari) | Not started | Own change that fixes what breaks under netem. See below. |
 | Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
 | References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
 | System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
@@ -120,6 +121,14 @@ sudo tc qdisc del dev lo root
 Settings to run: delay 1, 10 and 50 ms (each packet is delayed once per direction, so the round trip is twice that), loss 0, 0.1% and 1%, and one rate limit (for example `rate 10mbit`), plus the plain localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so record the probe timeout counts, p99 latency and error rate from `summary.csv`. Deliverables: the results, a figure (p99 against delay and loss, Prequal against the baseline), and a section in `docs/experiments.md` with the exact commands used.
 
 Not yet tested: WSL2 kernels often lack the `sch_netem` module. If the `tc` command fails, run it on a Linux VM (VirtualBox, Multipass) or use Linux network namespaces with veth pairs. The IITH AI server has no root, so it cannot apply netem.
+
+#### Hari: adaptive probe timeout (own extension, after the netem runs)
+
+Probes use a fixed 50 ms timeout (`probe_timeout_ms`). With 50 ms one-way delay or 1% loss most probes should time out, so the pool empties and Prequal falls back to random picks. Fix and test:
+
+1. Config-only variant (no code): set `probe_timeout_ms` to about 2x the one-way delay plus 20 ms for each netem setting, and compare against the default.
+2. Adaptive variant: in `load_balancer/src/probe_manager.cpp` keep a per-server EWMA of probe round-trip time and use `max(50 ms, 3 x EWMA)` as that server's timeout, capped at about 500 ms. Add a config key (for example `probe_timeout_adaptive`, default false) so one binary runs both.
+3. Report p99, error rate, probe timeout count and pool size for default, config-only and adaptive timeouts at each netem setting. Details and steps: `docs/demo-and-extensions.md`, section 2, step 6.
 
 #### Original remaining work (initial plan, superseded)
 

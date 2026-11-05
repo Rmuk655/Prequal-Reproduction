@@ -45,7 +45,10 @@ Goal: repeat a short run under delay, loss and a bandwidth limit and compare wit
    `netem` on `lo` affects all localhost traffic, including ssh tunnels and the IDE, so do not leave it on.
 4. Collect per setting: p90 and p99 latency, error rate and probe timeout counts from `summary.csv` and the probe counters. Probes time out at 50 ms by default (`probe_timeout_ms`), so d50 and loss runs should show many failed probes; record whether Prequal still beats WRR.
 5. Deliver: a table (setting, policy, p99, error rate, probe timeouts), one figure (p99 against delay and loss, Prequal against WRR) in `figures/`, and a section in `docs/experiments.md` with the exact commands.
-6. Optional: set `probe_timeout_ms` to 2x the one-way delay for d50 and show that an adaptive timeout recovers performance. This is a possible extension result.
+6. **Adaptive probe timeout (own extension).** The default `probe_timeout_ms` is 50 ms, so at d50 or 1% loss most probes time out and the pool empties. Test two fixes, each on the same netem settings and seed:
+   - Config only: `probe_timeout_ms` = 2 x one-way delay + 20 ms (pass it like the other pool keys, as in the sensitivity runs).
+   - Adaptive: per-server EWMA of probe round-trip time in `load_balancer/src/probe_manager.cpp`; timeout = `max(50 ms, 3 x EWMA)`, capped near 500 ms; config key `probe_timeout_adaptive` (default false).
+   Report p99, error rate, probe timeout count and pool size for default, config-only and adaptive. A recovery of p99 toward the localhost baseline is the result to show. Add a unit test that the adaptive timeout grows with measured RTT and respects the cap.
 
 ## 3. Error aversion (Hari)
 
