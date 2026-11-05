@@ -127,10 +127,35 @@ class PackingPreflightTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "different settings"):
                 packing_mini_run.completed_measurement(path, args)
             manifest["reference_settings"]["workers"] = 10
+            manifest["reference_settings"]["linear_lambda"] = .1
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "different settings"):
+                packing_mini_run.completed_measurement(path, args)
+            manifest["reference_settings"]["linear_lambda"] = args.linear_lambda
             manifest["status"] = "failed"
             path.write_text(json.dumps(manifest))
             with self.assertRaisesRegex(ValueError, "incomplete"):
                 packing_mini_run.completed_measurement(path, args)
+
+    def test_mini_comparison_keeps_loads_and_requested_policies_separate(self):
+        import matplotlib.pyplot as plt
+        rows = [{
+            "layout": layout, "load": load, "policy": policy,
+            "p99_reference_ms": value + index,
+            "mean_client_outstanding": value / 10 + index,
+        } for load, value in ((.7, 10), (.9, 100))
+          for layout in ("dedicated", "packed")
+          for index, policy in enumerate(("least_loaded", "ll_po2c"))]
+        with tempfile.TemporaryDirectory() as root:
+            with patch("matplotlib.figure.Figure.savefig"), patch.object(plt, "close"):
+                packing_mini_run.plot_comparison(rows, Path(root))
+                figure = plt.gcf()
+        self.assertEqual(len(figure.axes), 4)
+        self.assertEqual([bar.get_height() for bar in figure.axes[0].patches], [10, 11, 10, 11])
+        self.assertEqual([bar.get_height() for bar in figure.axes[1].patches], [100, 101, 100, 101])
+        self.assertEqual([tick.get_text() for tick in figure.axes[0].get_xticklabels()],
+                         ["least_loaded", "ll_po2c"])
+        plt.close(figure)
 
 
 if __name__ == "__main__":

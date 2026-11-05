@@ -22,7 +22,8 @@ def completed_measurement(path, args):
     keys = ("figure", "servers", "clients", "workers", "servers_per_core", "policies",
             "loads", "seed", "phase_seconds", "warmup_seconds", "cost_mean",
             "cost_sd", "allocation", "burst", "antagonist_pattern",
-            "antagonist_on_ms", "antagonist_off_ms", "antagonist_multiplier")
+            "antagonist_on_ms", "antagonist_off_ms", "antagonist_multiplier",
+            "q_rif", "linear_lambda", "history_ms", "pool_size")
     if manifest["status"] != "complete" or any(
         settings[key] != getattr(args, key) for key in keys
     ):
@@ -34,20 +35,26 @@ def completed_measurement(path, args):
 def plot_comparison(rows, output):
     import matplotlib.pyplot as plt
 
-    fig, axes = plt.subplots(2, 1, figsize=(10, 7), constrained_layout=True)
-    for layout, offset, color in (("dedicated", -.18, "#4477aa"), ("packed", .18, "#ee8844")):
-        selected = {row["policy"]: row for row in rows if row["layout"] == layout}
-        for ax, metric, label in (
-            (axes[0], "p99_reference_ms", "p99 latency (reference ms)"),
-            (axes[1], "mean_client_outstanding", "Mean outstanding requests / client"),
-        ):
-            ax.bar([i + offset for i in range(len(POLICIES))],
-                   [selected[p][metric] for p in POLICIES], width=.36, label=layout, color=color)
-            ax.set_ylabel(label)
-            ax.set_xticks(range(len(POLICIES)), POLICIES, rotation=15)
-            ax.grid(axis="y", alpha=.2)
-    axes[0].legend()
-    fig.suptitle("Matched small fleet, 70% load, one seed; diagnostic, not a paper reproduction")
+    loads = sorted({row["load"] for row in rows})
+    policies = list(dict.fromkeys(row["policy"] for row in rows))
+    fig, axes = plt.subplots(2, len(loads), figsize=(10 * len(loads), 7),
+                             squeeze=False, constrained_layout=True)
+    for column, load in enumerate(loads):
+        for layout, offset, color in (("dedicated", -.18, "#4477aa"), ("packed", .18, "#ee8844")):
+            selected = {row["policy"]: row for row in rows
+                        if row["layout"] == layout and row["load"] == load}
+            for ax, metric, label in (
+                (axes[0, column], "p99_reference_ms", "p99 latency (reference ms)"),
+                (axes[1, column], "mean_client_outstanding", "Mean outstanding requests / client"),
+            ):
+                ax.bar([i + offset for i in range(len(policies))],
+                       [selected[p][metric] for p in policies], width=.36, label=layout, color=color)
+                ax.set_ylabel(label)
+                ax.set_xticks(range(len(policies)), policies, rotation=15)
+                ax.grid(axis="y", alpha=.2)
+        axes[0, column].set_title(f"{load:.0%} load")
+    axes[0, 0].legend()
+    fig.suptitle("Matched small fleet, one seed; diagnostic, not a paper reproduction")
     fig.savefig(output / "packing-comparison.png", dpi=150)
     plt.close(fig)
 
@@ -70,11 +77,11 @@ def run(options):
     try:
         for layout, packing in (("dedicated", 1), ("packed", options.packing)):
             command = [
-                "--config", str(runner.ROOT / "experiments/configs/selection_rules.yaml"),
+                "--config", str(options.config),
                 "--servers", str(options.servers), "--clients", str(options.servers),
                 "--workers", "10", "--client-processes", "2", "--client-cores", "1",
                 "--servers-per-core", str(packing), "--slow-servers", "0",
-                "--loads", ".7", "--policies", *POLICIES,
+                "--loads", *map(str, options.loads), "--policies", *options.policies,
                 "--phase-seconds", "6", "--warmup-seconds", "2", "--calibration-seconds", "6",
                 "--time-scale", "auto", "--seed", "201", "--repeats", "1",
                 "--repeat-seeds", "201", "--routing-diagnostics", "--no-plot",
@@ -82,6 +89,13 @@ def run(options):
             ]
             args = runner.options(command)
             args.out = Path(args.out)
+            args.no_plot = not (
+                set(args.loads) == {.7, .9}
+                and set(args.policies) - runner.LL_POLICIES == set(runner.POLICIES) - runner.LL_POLICIES
+                and len(set(args.policies) & runner.LL_POLICIES) == 1
+            )
+            args.label = (f"{args.label or 'Matched small fleet'}; {layout}, "
+                          f"{options.servers} servers, one seed, short diagnostic")
             print(f"Mini-run {layout}: {args.servers} servers, ten workers, "
                   f"{packing} servers/core; fresh calibration", flush=True)
             existing = args.out / "manifest.json"
@@ -134,6 +148,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--servers", type=int, default=9)
     parser.add_argument("--packing", type=int, default=3)
+    parser.add_argument("--config", type=Path,
+                        default=runner.ROOT / "experiments/configs/selection_rules.yaml")
+    parser.add_argument("--loads", type=float, nargs="+", default=[.7])
+    parser.add_argument("--policies", nargs="+", default=POLICIES,
+                        choices=list(dict.fromkeys(runner.POLICIES + sorted(runner.LL_POLICIES))))
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--keep-raw", action="store_true")
     parser.add_argument("--resume", action="store_true",

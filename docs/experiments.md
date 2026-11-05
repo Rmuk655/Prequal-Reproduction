@@ -103,6 +103,20 @@ and both Figure 6 plots before pruning raw rows. `--keep-raw` preserves them.
 `--resume` can reuse matching completed measurements from a failed driver run;
 it does not resume a partially measured phase.
 
+To use the earlier calibrated Figure 7 workload and all nine policies in
+that same short, one-seed control, add:
+
+```sh
+  --config experiments/configs/selection_rules_calibrated.yaml \
+  --loads .7 .9 \
+  --policies random round_robin wrr least_loaded ll_po2c yarp_po2c linear c3 prequal
+```
+
+This also renders a focused Figure 7 for each layout. It preserves the
+calibrated workload parameters (8x antagonist, Q_RIF=.50, Linear lambda=.10),
+but still uses the mini-run's short phases and seed 201 rather than the
+profile's full durations and three repeats.
+
 Client execution has a separate process watchdog: scheduled duration plus one
 request-timeout interval for drain, then an exit grace of
 `max(120 wall seconds, 5% of scheduled duration)`. Override the grace with
