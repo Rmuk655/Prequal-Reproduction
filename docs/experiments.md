@@ -74,6 +74,14 @@ does not validate full-core contention; the report records that fill fraction.
 Hosts need at least three backend cores for the dedicated reference.
 `--skip-workload-preflight` is an explicit experimental override, recorded as
 unvalidated in the manifest; it is not an automatic fallback after rejection.
+On rejection, the error and saved report suggest the maximum **dedicated**
+fleet within the resolved backend-core budget and retry arguments. For example,
+eleven available physical cores with one client core and one other-work core
+permit nine dedicated servers and nine matched clients. A smaller explicit
+`--server-cores` budget reduces that suggestion. The runner does not silently
+change the requested fleet, infer a maximum validated packed fleet from one
+rejection, or bypass the gate. Retry without `--auto-fit`/`--server-cores` and
+reset allocation, burst and pool sizing to `auto` as the error specifies.
 The separate full workload-scaling validator uses its own declared checks.
 
 Run only the screen, without starting the full experiment:

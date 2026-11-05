@@ -134,6 +134,13 @@ def run(args, output):
         state["checks"] = compare(state["reports"])
         state["status"] = ("passed" if all(c["within_tolerance"] for c in state["checks"])
                            else "rejected")
+        if state["status"] == "rejected":
+            state["dedicated_fallback"] = {
+                "servers": args.server_cores, "clients": args.server_cores,
+                "workers_per_backend": args.workers, "client_cores": args.client_cores,
+                "basis": "Maximum dedicated fleet within the resolved backend-core budget.",
+                "limitation": "Resource-based fallback, not a validated maximum packed fleet.",
+            }
         runner.write_manifest(path, state)
         if not getattr(args, "keep_raw", False):
             from experiments.retain_results import compact
@@ -142,8 +149,16 @@ def run(args, output):
         if state["status"] != "passed":
             failed = [f'{c["policy"]}:{c["metric"]}' for c in state["checks"]
                       if not c["within_tolerance"]]
+            count = state["dedicated_fallback"]["servers"]
             raise RuntimeError(f"packing preflight rejected ({', '.join(failed)}); "
-                               f"long measurement not started; see {path}")
+                               "long measurement not started. "
+                               f"Maximum dedicated fleet under the current core budget: "
+                               f"{count} servers / {count} clients, {args.workers} workers/backend. "
+                               f"Retry the same configuration with --servers {count} --clients {count} "
+                               "--servers-per-core 1 --allocation auto --burst auto --pool-size auto "
+                               "--time-scale auto, removing --auto-fit and --server-cores. "
+                               "Maximum validated packed fleet is unknown; "
+                               f"see {path}")
     except BaseException as error:
         if state["status"] == "running":
             state["status"] = "failed"

@@ -111,6 +111,28 @@ class PackingPreflightTests(unittest.TestCase):
             self.assertEqual(state["status"], "rejected")
             self.assertEqual(len(state["reports"]["packed"]), 4)
             self.assertTrue(state["checks"])
+            self.assertEqual(state["dedicated_fallback"]["servers"], 7)
+            self.assertIn("--servers 7 --clients 7", state["error"])
+            self.assertIn("Maximum validated packed fleet is unknown", state["error"])
+            self.assertEqual(args.servers, 100)
+
+    def test_rejection_fallback_respects_explicit_backend_core_budget(self):
+        args = runner.options(["--servers", "100", "--auto-fit", "--server-cores", "5",
+                               "--out", "unused"])
+        before = copy.deepcopy(vars(args))
+        assessments = self.reports()["reference"] + self.reports()["packed"]
+        for report in assessments[4:]:
+            report["phases"][0]["mean_client_outstanding"] = .01
+        with tempfile.TemporaryDirectory() as root:
+            with patch.object(runner, "run", return_value={"trials": [0] * 4}), \
+                    patch("experiments.retain_results.compact"), \
+                    patch.object(preflight.workload_preflight, "assess", side_effect=assessments):
+                with self.assertRaisesRegex(RuntimeError, "5 servers / 5 clients"):
+                    preflight.run(args, Path(root) / "screen")
+            state = json.loads((Path(root) / "screen/packing-preflight.json").read_text())
+            self.assertEqual(state["dedicated_fallback"]["servers"], 5)
+            self.assertEqual(state["dedicated_fallback"]["client_cores"], args.client_cores)
+        self.assertEqual(vars(args), before)
 
     def test_mini_run_reuse_rejects_incomplete_or_different_workload(self):
         args = runner.options(["--servers", "9", "--workers", "10", "--out", "unused"])
