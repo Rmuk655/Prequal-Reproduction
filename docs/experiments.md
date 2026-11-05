@@ -1731,3 +1731,20 @@ Plots can be regenerated without rerunning processes:
 MPLBACKEND=Agg python metrics/analysis.py results/figure6/manifest.json
 MPLBACKEND=Agg python metrics/analysis.py results/figure7/manifest.json
 ```
+
+## Small-fleet runs on the IITH AI server
+
+Run on 2026-11-05 with `experiments.run_experiment` on a shared server, one run at a time, at nice 10. Prequal-only sensitivity runs take about 107 s each. All runs exited 0.
+
+| Run | Config | Duration | Output |
+|---|---|---|---|
+| Fig 6, N=10 | `load_ramp.yaml`, `--servers 10` | 1881 s | `figures/fig6-load-ramp-n10-small-fleet.{png,svg}` |
+| Fig 7, N=9 | `selection_rules_calibrated.yaml`, `--servers 9` | 2291 s | `figures/fig7-selection-rules-n9-small-fleet.{png,svg}` |
+| Fig 6, N=9 | `load_ramp.yaml`, `--servers 9` | 1887 s | `figures/fig6-load-ramp-n9-small-fleet.{png,svg}` |
+| Fig 7, N=10 | `selection_rules_calibrated.yaml`, `--servers 10` | 2362 s | `figures/fig7-selection-rules-n10-small-fleet.{png,svg}` |
+| Pool size 2, 3, 5 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Probe rate 1, 5 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Q_RIF 0.2, 0.84 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Max probe age 250 ms and 4000 ms, N=6 and N=12 | Prequal only | 106-115 s each | local `results/server-small-fleet/` |
+
+Raw output (about 730 MB) stays in the git-ignored `results/server-small-fleet/`, with run logs in its `logs/` folder.

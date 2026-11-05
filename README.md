@@ -59,17 +59,20 @@ Done so far:
 
 ### Remaining work (current, 2026-11-05)
 
-Course deliverables: code and measurement scripts, a technical report (about 4-6 pages) and a presentation video (about 5-10 minutes). Final submission is in early December. Marks are lost for missing implementation, documentation, reproducibility or evaluation, and a substantial extension or a real-world deployment earns a bonus.
+Course rules (`ProjectOrientation.pdf`): a networked-software project, where a reproduction of a good paper is accepted. A References section is required. Grading covers the problem statement (originality, challenge), system design, module implementation, end-to-end integration, performance evaluation and presentation. Final evaluation is a live presentation and demo, with near-real-world deployment expected. Target: the "Very High" column, which needs an original, technically sound extension on top of the reproduction.
 
 | Item | Status | Note |
 |---|---|---|
 | Backend, antagonist, metrics, experiment runner | Done | The antagonist is a capacity controller inside the backend. See `docs/experiments.md`. |
-| Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets (N=9, 10). Plots are in `figures/`. |
+| Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets: Figure 6 at N=9 and N=10, Figure 7 at N=9 and N=10. Plots are in `figures/`. |
+| Small-fleet sensitivity runs (pool size, probe rate, Q_RIF, max probe age) | Done | Ran on the IITH AI server. See `docs/experiments.md`, section "Small-fleet runs on the IITH AI server". |
 | Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
 | Extension (Hari) | Not started | See below. |
 | Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
 | Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
-| Technical report and video | Not started | Written and recorded by both. |
+| References section | To do | Required by the course; without it the mark is very low. |
+| System design material (block diagram, pseudocode, flow chart) | To do | Needed for the design rubric row. |
+| Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
 
 #### Hari: extension
 
