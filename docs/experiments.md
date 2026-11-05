@@ -763,42 +763,47 @@ lambda values with alpha fixed at 75 ms.
 #### Appendix A style run (IITH AI server, 2026-11-05)
 
 Run to follow the appendix setup: 10 servers, 5 of them 2x slower (`--slow-servers 5
---slow-multiplier 2`), no antagonist, 94% offered load, 10 clients, one seed (201),
-63.9 s phase after 5 s warmup, 93 s per run. Linear alpha was calibrated at 5% load
-(53.4 ms here, the same order as the paper's 75 ms; the runner has no fixed-alpha
-option, so alpha is not exactly 75 ms). 13 lambda values: 0, 0.1 to 0.9 in 0.1
-steps, 0.95, 0.975, 1 (the finer points above 0.9 are our choice; the paper only
-says finer above 0.7). Prequal ran with Q_RIF=0.84 on the same fleet. Zero failures
-in every run. Raw output: `results/server-linear-lambda/` (not tracked);
-script `experiments/plot_linear_lambda.py`.
+--slow-multiplier 2`), no antagonist, 94% offered load, 10 clients, three seeds
+(201 alone; 202 and 203 run in parallel afterwards), 5 s warmup and a 56 to 64 s
+phase, about 93 s per run. Linear alpha was calibrated at 5% load per run (46 to 53
+ms, the same order as the paper's 75 ms; the runner has no fixed-alpha option, so
+alpha is not exactly 75 ms). 13 lambda values: 0, 0.1 to 0.9 in 0.1 steps, 0.95,
+0.975, 1 (the finer points above 0.9 are our choice; the paper only says finer above
+0.7). Prequal ran with Q_RIF=0.84 on the same fleet. Zero failures in every run. All
+three seeds are reported. Raw output: `results/server-linear-lambda*/` (not
+tracked); script `experiments/plot_linear_lambda.py`. The seed 201 run used
+a slightly different time scale than 202 and 203 (1.83x against about 1.6x), so
+absolute latencies differ a little between seeds.
 
 ![Linear lambda sweep](../figures/linear-lambda-sweep.png)
 
-| lambda | p50 (ms) | p99 (ms) |
-|---|---|---|
-| 0 (latency only) | 46.9 | 512.1 |
-| 0.1 | 43.0 | 350.1 |
-| 0.2 | 42.7 | 318.5 |
-| 0.3 | 43.4 | 300.1 |
-| 0.4 | 44.0 | 286.3 |
-| 0.5 | 44.7 | 286.6 |
-| 0.6 | 45.4 | 300.0 |
-| 0.7 | 45.9 | 293.1 |
-| 0.8 | 46.2 | 311.0 |
-| 0.9 | 46.3 | 325.5 |
-| 0.95 | 46.4 | 317.8 |
-| 0.975 | 46.4 | 339.3 |
-| 1 (RIF only) | 47.3 | 337.3 |
-| Prequal (HCL, Q_RIF=0.84) | 44.4 | 296.0 |
+| lambda | p50 mean (ms) | p99 mean (ms) | p99 seed 201 | seed 202 | seed 203 |
+|---|---|---|---|---|---|
+| 0 (latency only) | 48.2 | 641.3 | 512 | 626 | 786 |
+| 0.1 | 44.1 | 385.4 | 350 | 370 | 436 |
+| 0.2 | 43.6 | 341.0 | 319 | 320 | 384 |
+| 0.3 | 44.3 | 320.3 | 300 | 291 | 370 |
+| 0.4 | 45.1 | 315.6 | 286 | 299 | 362 |
+| 0.5 | 45.7 | 317.3 | 287 | 307 | 359 |
+| 0.6 | 46.3 | 316.7 | 300 | 286 | 364 |
+| 0.7 | 46.9 | 323.1 | 293 | 308 | 368 |
+| 0.8 | 47.1 | 345.1 | 311 | 338 | 386 |
+| 0.9 | 47.3 | 357.9 | 326 | 348 | 400 |
+| 0.95 | 47.5 | 360.3 | 318 | 355 | 408 |
+| 0.975 | 47.4 | 365.9 | 339 | 356 | 402 |
+| 1 (RIF only) | 48.5 | 376.1 | 337 | 364 | 427 |
+| Prequal (HCL, Q_RIF=0.84) | 44.1 | 329.9 | 296 | 308 | 386 |
 
-Reading: latency-only Linear is clearly worst (p99 512 ms). Any mix with lambda of
-0.3 to 0.7 gives p99 of about 286 to 300 ms, and Prequal (296 ms) sits inside that
-band; Prequal's p99 is 12% below RIF-only Linear (337 ms). The paper reports
-RIF-only dominating the linear mixes; here the mixes with lambda of 0.3 to 0.7 are
-slightly better than RIF-only, but with one seed and a 64 s phase the spread among
-lambda 0.3 to 0.9 (286 to 326 ms) is probably within run-to-run noise, so we do not
-claim a difference. Consistent with the paper: Prequal beats RIF-only and
-latency-only, and latency-only is the worst.
+Reading, over three seeds: latency-only Linear is clearly worst (p99 641 ms). Mixes
+with lambda of 0.3 to 0.7 give p99 of about 316 to 323 ms and RIF-only gives 376 ms;
+in every seed RIF-only is above the lambda 0.4 to 0.6 mixes, so the mixes beating
+RIF-only is not seed noise in this setup. Prequal (330 ms) is about 12% below
+RIF-only in every seed and statistically level with the best mixes (the seed spread
+is 296 to 386 ms). So we reproduce "latency-only is worst" and "Prequal beats
+RIF-only", but not the paper's claim that RIF-only beats the linear mixes: at
+N=10 with calibrated alpha the best lambda is interior (0.3 to 0.7). We have not
+tested whether the fleet size, the alpha value (46 to 53 ms against 75 ms) or the
+short phase explains the difference.
 
 ### Staged parameter sweep
 

@@ -1,42 +1,53 @@
-"""Plot p99/p50 latency against Linear lambda from results/server-linear-lambda."""
+"""Plot Linear lambda sweep latency (mean and min/max over seeds) against Prequal."""
 import csv
 from pathlib import Path
+import statistics
 import sys
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-root = Path(sys.argv[1] if len(sys.argv) > 1 else "results/server-linear-lambda")
-out = Path(sys.argv[2] if len(sys.argv) > 2 else "figures/linear-lambda-sweep")
+roots = [Path(p) for p in (sys.argv[1:] or [
+    "results/server-linear-lambda", "results/server-linear-lambda-s202", "results/server-linear-lambda-s203"])]
+out = Path("figures/linear-lambda-sweep")
 
 
-def row(name):
+def val(root, name, key):
     with (root / name / "summary.csv").open() as f:
-        return next(csv.DictReader(f))
+        return float(next(csv.DictReader(f))[key]) / 1000
 
 
-lams, rows = [], []
-for d in root.glob("linear-l*"):
-    if d.is_dir():
-        lams.append(float(d.name[len("linear-l"):]))
-lams.sort()
-rows = [row(f"linear-l{l:g}") for l in lams]
-pq = row("prequal-q084")
-fig, ax = plt.subplots(figsize=(7, 4.2))
+lams = sorted(float(d.name[len("linear-l"):]) for d in roots[0].glob("linear-l*") if d.is_dir())
+
+
+def stats(name, key):
+    v = [val(r, name, key) for r in roots]
+    return statistics.mean(v), min(v), max(v), v
+
+
+fig, ax = plt.subplots(figsize=(7.5, 4.4))
+table = {}
 for key, label, style in (("p99_us", "Linear p99", "o-"), ("p50_us", "Linear p50", "s--")):
-    ax.plot(lams, [float(r[key]) / 1000 for r in rows], style, label=label)
-ax.axhline(float(pq["p99_us"]) / 1000, color="C3", ls="-", label="Prequal p99 (Q_RIF=0.84)")
-ax.axhline(float(pq["p50_us"]) / 1000, color="C3", ls="--", label="Prequal p50")
+    s = [stats(f"linear-l{l:g}", key) for l in lams]
+    table[key] = s
+    m = [x[0] for x in s]
+    ax.errorbar(lams, m, yerr=[[a - x[1] for a, x in zip(m, s)], [x[2] - a for a, x in zip(m, s)]],
+                fmt=style, capsize=3, label=f"{label} (mean, min/max of {len(roots)} seeds)")
+pq = {k: stats("prequal-q084", k) for k in ("p99_us", "p50_us")}
+for key, ls, label in (("p99_us", "-", "Prequal p99"), ("p50_us", "--", "Prequal p50")):
+    ax.axhline(pq[key][0], color="C3", ls=ls, label=f"{label} (Q_RIF=0.84)")
+    ax.axhspan(pq[key][1], pq[key][2], color="C3", alpha=.1)
 ax.set_yscale("log")
 ax.set_xlabel("lambda (0 = latency only, 1 = RIF only)")
 ax.set_ylabel("latency (ms)")
-ax.set_title("Linear lambda sweep, N=10 (5 slow 2x), 94% load, 1 seed")
+ax.set_title(f"Linear lambda sweep, N=10 (5 slow 2x), 94% load, {len(roots)} seeds")
 ax.grid(alpha=.3)
-ax.legend(fontsize=8)
+ax.legend(fontsize=7)
 fig.tight_layout()
 for ext in ("png", "svg"):
     fig.savefig(f"{out}.{ext}", dpi=150)
-print("lambda  p50_ms  p99_ms  failures")
-for l, r in zip(lams, rows):
-    print(f"{l:g}  {float(r['p50_us'])/1000:.1f}  {float(r['p99_us'])/1000:.1f}  {r['failures']}")
-print(f"prequal  {float(pq['p50_us'])/1000:.1f}  {float(pq['p99_us'])/1000:.1f}  {pq['failures']}")
+print("lambda p50mean p99mean p99min p99max p99 per seed")
+for l, a, b in zip(lams, table["p50_us"], table["p99_us"]):
+    print(f"{l:g} {a[0]:.1f} {b[0]:.1f} {b[1]:.1f} {b[2]:.1f} {[round(x) for x in b[3]]}")
+a, b = pq["p50_us"], pq["p99_us"]
+print(f"prequal {a[0]:.1f} {b[0]:.1f} {b[1]:.1f} {b[2]:.1f} {[round(x) for x in b[3]]}")

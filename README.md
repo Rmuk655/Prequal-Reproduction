@@ -87,7 +87,7 @@ Checked against the NSDI'24 paper, including Appendix A (arXiv v1): the paper co
 | Packet-capture network analysis | `figures/network-analysis/` |
 | Planned: emulated delay, loss, bandwidth (netem) and an adaptive probe timeout | Hari sections below |
 
-Appendix A reproduction: the Linear lambda sweep was run with 13 lambda values on a 10-server fleet (5 slow at 2x, 94% load, one seed); results and figure in `docs/experiments.md` and `figures/linear-lambda-sweep.png`.
+Appendix A reproduction: the Linear lambda sweep was run with 13 lambda values on a 10-server fleet (5 slow at 2x, 94% load, three seeds); results and figure in `docs/experiments.md` and `figures/linear-lambda-sweep.png`.
 
 #### Hari: extension
 
