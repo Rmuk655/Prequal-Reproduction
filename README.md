@@ -57,7 +57,38 @@ Done so far:
 - **Server-side measurements**
   - Backend RIF and CPU utilisation sampling, written to `results/` for analysis.
 
-### Remaining work
+### Remaining work (current, 2026-11-05)
+
+Course deliverables: code and measurement scripts, a technical report (about 4-6 pages) and a presentation video (about 5-10 minutes). Final submission is in early December. Marks are lost for missing implementation, documentation, reproducibility or evaluation, and a substantial extension or a real-world deployment earns a bonus.
+
+| Item | Status | Note |
+|---|---|---|
+| Backend, antagonist, metrics, experiment runner | Done | The antagonist is a capacity controller inside the backend. See `docs/experiments.md`. |
+| Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets (N=9, 10). Plots are in `figures/`. |
+| Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
+| Extension (Hari) | Not started | See below. |
+| Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
+| Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
+| Technical report and video | Not started | Written and recorded by both. |
+
+#### Hari: extension
+
+Implement error aversion in `load_balancer/` so a replica that fails fast but reports low load (a sinkhole) is avoided. Optionally add the synchronous probing mode for an async versus sync comparison. The design is in `docs/plan.md` section 5. Deliverables: the implementation, unit tests, an experiment where some backends fail fast, and a figure comparing Prequal with and without the extension.
+
+#### Hari: deployment
+
+Fill in `docker/Dockerfile.backend`, `docker/Dockerfile.load-balancer` and `docker/docker-compose.yml`: N backends and the clients on one bridge network, a mounted `results/` volume, and a single command that runs a small Figure 6 or 7 sweep. Other places to deploy, from simplest to most realistic:
+
+- Linux network namespaces or Mininet on one host, with no Docker needed (needs root).
+- Several VMs (VirtualBox, Multipass or QEMU) on one machine.
+- Free-tier cloud VMs in different regions, which give real wide-area latency and are the strongest case for the deployment bonus.
+- The GitHub Actions hosted runner, already used in `.github/workflows/prequal-100x100.yml`.
+
+#### Hari: network realism
+
+Add latency, packet loss and bandwidth limits between clients and backends, using `tc netem` inside the containers or namespaces (needs `NET_ADMIN` or root). Run Figure 6, or a subset of Figure 7, with a few settings (for example 1, 10 and 50 ms one-way delay, 0.1% and 1% loss, and a rate limit) and compare against the localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so watch the probe timeout counts. Deliverables: results, a figure, and a section in `docs/experiments.md` with the exact commands.
+
+#### Original remaining work (initial plan, superseded)
 
 - **Backend and antagonist**: everything under Krishnan above (both directories are still empty placeholders).
 - **Metrics (`metrics/`)**: `recorder.h` / `collector.cpp` to gather client CSVs and backend samples; `analysis.py` for latency percentiles, error rate, throughput, probe overhead and RIF/CPU distributions, plus plots.
