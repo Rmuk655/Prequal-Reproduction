@@ -760,6 +760,46 @@ service times. This is therefore a coarser sweep with a calibrated alpha, not a
 replication of the appendix sweep. A full replication would use the paper's 13
 lambda values with alpha fixed at 75 ms.
 
+#### Appendix A style run (IITH AI server, 2026-11-05)
+
+Run to follow the appendix setup: 10 servers, 5 of them 2x slower (`--slow-servers 5
+--slow-multiplier 2`), no antagonist, 94% offered load, 10 clients, one seed (201),
+63.9 s phase after 5 s warmup, 93 s per run. Linear alpha was calibrated at 5% load
+(53.4 ms here, the same order as the paper's 75 ms; the runner has no fixed-alpha
+option, so alpha is not exactly 75 ms). 13 lambda values: 0, 0.1 to 0.9 in 0.1
+steps, 0.95, 0.975, 1 (the finer points above 0.9 are our choice; the paper only
+says finer above 0.7). Prequal ran with Q_RIF=0.84 on the same fleet. Zero failures
+in every run. Raw output: `results/server-linear-lambda/` (not tracked);
+script `experiments/plot_linear_lambda.py`.
+
+![Linear lambda sweep](../figures/linear-lambda-sweep.png)
+
+| lambda | p50 (ms) | p99 (ms) |
+|---|---|---|
+| 0 (latency only) | 46.9 | 512.1 |
+| 0.1 | 43.0 | 350.1 |
+| 0.2 | 42.7 | 318.5 |
+| 0.3 | 43.4 | 300.1 |
+| 0.4 | 44.0 | 286.3 |
+| 0.5 | 44.7 | 286.6 |
+| 0.6 | 45.4 | 300.0 |
+| 0.7 | 45.9 | 293.1 |
+| 0.8 | 46.2 | 311.0 |
+| 0.9 | 46.3 | 325.5 |
+| 0.95 | 46.4 | 317.8 |
+| 0.975 | 46.4 | 339.3 |
+| 1 (RIF only) | 47.3 | 337.3 |
+| Prequal (HCL, Q_RIF=0.84) | 44.4 | 296.0 |
+
+Reading: latency-only Linear is clearly worst (p99 512 ms). Any mix with lambda of
+0.3 to 0.7 gives p99 of about 286 to 300 ms, and Prequal (296 ms) sits inside that
+band; Prequal's p99 is 12% below RIF-only Linear (337 ms). The paper reports
+RIF-only dominating the linear mixes; here the mixes with lambda of 0.3 to 0.7 are
+slightly better than RIF-only, but with one seed and a 64 s phase the spread among
+lambda 0.3 to 0.9 (286 to 326 ms) is probably within run-to-run noise, so we do not
+claim a difference. Consistent with the paper: Prequal beats RIF-only and
+latency-only, and latency-only is the worst.
+
 ### Staged parameter sweep
 
 ```sh

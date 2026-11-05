@@ -87,6 +87,8 @@ Checked against the NSDI'24 paper, including Appendix A (arXiv v1): the paper co
 | Packet-capture network analysis | `figures/network-analysis/` |
 | Planned: emulated delay, loss, bandwidth (netem) and an adaptive probe timeout | Hari sections below |
 
+Appendix A reproduction: the Linear lambda sweep was run with 13 lambda values on a 10-server fleet (5 slow at 2x, 94% load, one seed); results and figure in `docs/experiments.md` and `figures/linear-lambda-sweep.png`.
+
 #### Hari: extension
 
 Implement error aversion in `load_balancer/` so a replica that fails fast but reports low load (a sinkhole) is avoided. Optionally add the synchronous probing mode for an async versus sync comparison. The design is in `docs/plan.md` section 5. Deliverables: the implementation, unit tests, an experiment where some backends fail fast, and a figure comparing Prequal with and without the extension.
