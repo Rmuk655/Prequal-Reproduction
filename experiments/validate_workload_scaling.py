@@ -19,7 +19,7 @@ from metrics import analysis
 
 POINTS = [("current", 100), ("current", 50), ("current", 10),
           ("joint", 50), ("joint", 10)]
-CONTROL_POLICIES = [p for p in runner.POLICIES if p != "least_loaded"] + [
+CONTROL_POLICIES = [p for p in runner.POLICIES if p not in runner.LL_POLICIES] + [
     "least_loaded_cyclic", "least_loaded_random",
 ]
 
@@ -34,7 +34,7 @@ def settings_for(baseline, output, profile, servers, anchor_scale):
         config=Path(values["config"]) if values["config"] else None,
         out=Path(output), servers=servers, clients=servers,
         auto_fit=True, server_cores=8, servers_per_core=1, client_cores=None,
-        client_processes=None, workers=None, allocation=None, burst=None, pool_size=None,
+        client_processes=None, workers=values.get("workers"), allocation=None, burst=None, pool_size=None,
         phase_seconds=15, warmup_seconds=5, calibration_seconds=6,
         repeats=1, repeat_seeds=[3101], seed=3101, policies=["random"], loads=[.15],
         time_scale="auto", no_plot=True, routing_diagnostics=True,

@@ -11,10 +11,10 @@ from pathlib import Path
 
 
 POLICIES = [
-    "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
+    "random", "round_robin", "wrr", "least_loaded_random", "ll_po2c",
     "yarp_po2c", "linear", "c3", "prequal",
 ]
-LABELS = ["Random", "RR", "WRR", "LL", "LL-Po2C", "YARP-Po2C", "Linear", "C3", "Prequal"]
+LABELS = ["Random", "RR", "WRR", "LL-random", "LL-Po2C", "YARP-Po2C", "Linear", "C3", "Prequal"]
 QUANTILES = {"p50": .5, "p90": .9, "p99": .99, "p999": .999}
 
 
@@ -105,6 +105,16 @@ def request_paths(directory):
     if len(names) != len(set(names)):
         raise ValueError(f"duplicate plain/compressed client CSVs in {directory}")
     return paths
+
+
+def validate_client_files(directory, expected_clients):
+    expected = {f"client-{i}.csv" for i in range(expected_clients)}
+    actual = {p.name.removesuffix(".gz") for p in request_paths(directory)}
+    if actual != expected:
+        raise ValueError(
+            f"incomplete/unexpected client CSV set in {directory}: "
+            f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
+        )
 
 
 def iter_requests(directory):
@@ -552,14 +562,8 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
     expected_clients = (manifest["settings"].get("client_processes")
                         or manifest["settings"].get("clients"))
     if expected_clients is not None:
-        expected = {f"client-{i}.csv" for i in range(expected_clients)}
         for trial in manifest["trials"]:
-            actual = {p.name.removesuffix(".gz") for p in request_paths(trial["path"])}
-            if actual != expected:
-                raise ValueError(
-                    f'incomplete/unexpected client CSV set in {trial["path"]}: '
-                    f"missing={sorted(expected - actual)}, unexpected={sorted(actual - expected)}"
-                )
+            validate_client_files(trial["path"], expected_clients)
     if output is None:
         output = manifest_path.parent
     else:

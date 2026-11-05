@@ -14,6 +14,7 @@ def figure_options(args, figure, output):
     command = [
         "--config", str(runner.ROOT / f"experiments/configs/{profile}.yaml"),
         "--servers", str(args.servers), "--clients", str(args.clients),
+        "--workers", str(args.workers),
         "--auto-fit", "--slow-servers", "0", "--routing-diagnostics",
         "--time-scale", args.time_scale, "--wrr-report-ms", "0", "--yarp-poll-ms", "0",
         "--phase-seconds", str(args.phase_seconds),
@@ -75,6 +76,8 @@ def options(argv=None):
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--servers", type=int, default=100)
     parser.add_argument("--clients", type=int, default=100)
+    parser.add_argument("--workers", type=int, default=10,
+                        help="workers per backend, independent of packing (default: 10)")
     parser.add_argument("--server-cores", type=int)
     parser.add_argument("--seeds", type=int, nargs="+", default=[201, 202, 203])
     parser.add_argument("--time-scale", default="auto")
@@ -87,6 +90,8 @@ def options(argv=None):
     parser.add_argument("--capture-seconds", type=float, default=30)
     parser.add_argument("--capture-packets", type=int, default=100000)
     args = parser.parse_args(argv)
+    if args.workers < 1:
+        parser.error("workers must be positive")
     if not args.seeds or len(set(args.seeds)) != len(args.seeds) or min(args.seeds) < 0:
         parser.error("seeds must be distinct nonnegative integers")
     if args.capture_seconds <= 0:

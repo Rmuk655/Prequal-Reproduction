@@ -16,6 +16,20 @@ Use `python -m metrics.analysis MANIFEST --figure7-max-ms 5000` for a full-range
 reference-time chart, or `--no-reference-time` for wall-clock milliseconds.
 These display defaults do not change experiment timing or Figure 6.
 
+New default Figure 7 comparisons use **`least_loaded_random`**: uniform selection
+among minimum client-local RIF ties, labelled LL-random. This replaces the
+nearest-index LL baseline in new experiment profiles, not in archived results.
+The legacy `least_loaded` and forward `least_loaded_cyclic` remain explicit
+choices; a full Figure 7 comparison can use any one of these LL modes. Multiple
+LL modes in a diagnostic comparison require `--no-plot`.
+
+The Figure 6/7 profiles now use **ten workers per backend, independent of
+packing**. `reproduce_scaled --workers N` overrides this explicitly. Previously,
+automatic worker sizing switched from multiple workers on dedicated cores to
+one when packed, changing service residency and requests in flight even if
+nominal CPU load was preserved. Ten workers is a measured starting model, not
+the paper's published worker count; validate a short pilot before a full run.
+
 Client execution has a separate process watchdog: scheduled duration plus one
 request-timeout interval for drain, then an exit grace of
 `max(120 wall seconds, 5% of scheduled duration)`. Override the grace with
@@ -164,8 +178,10 @@ not describe the host's physical or heterogeneous cores accurately. Pinning
 does not isolate a core from other users or activity on its SMT sibling.
 
 Change only `servers` in the YAML, or pass `--servers N`, to resize regular runs.
-With `clients: auto` and `workers: auto`, both counts equal N; workers share the
-backend's single core and do not reserve additional cores. The automatic pool
+With `clients: auto`, the client count equals N. Figure 6/7 profiles keep ten
+workers per backend; they share the assigned backend core and do not reserve
+additional cores. Explicit `--workers auto` retains legacy sizing (N workers on
+dedicated cores, one when packed). The automatic pool
 targets `max(4, floor(.16*N))`: the paper's **16 retained entries per client
 at N=100**, with a four-entry target floor for small fleets such as N=10.
 It is capped below N and reduced when necessary to keep
@@ -312,6 +328,39 @@ MPLBACKEND=Agg python metrics/analysis.py \
 
 #### Recovering analysis and reducing result storage
 
+Before treating a time-scaled run as a faithful workload, audit its physical
+relationships using the saved client and backend measurements:
+
+```sh
+RUN="$HOME/prequal-results/reproduction-100x100-YOUR-TIMESTAMP"
+python -m experiments.workload_preflight "$RUN/figure6/manifest.json" \
+  --out "$RUN/workload-preflight-$(date +%Y%m%d-%H%M%S)"
+```
+
+This streams requests and backend counters; it never starts measurements,
+alters raw files, or relabels a manifest. It assesses trial zero
+by default; `--trial-index N` selects another. JSON/CSV report per-client and
+per-server QPS, mean service/response time, clipped time-weighted client
+occupancy, sampled server RIF, actual worker CPU relative to allocation,
+client-local zero/minimum-tie fractions when instrumented, and antagonist
+periods relative to service time. The report explicitly says fidelity is **not
+established automatically**: compare against a declared reference, not a desired
+policy ordering. Selected minimum RIF being zero does not mean all destinations
+are zero, and client-local zero does not imply an idle backend.
+
+Calibrating nominal CPU throughput does not preserve all these relationships.
+In particular, legacy automatic sizing used one worker per packed backend and
+multiple workers on dedicated cores; the profiles now keep ten across packing.
+Hold worker count and client placement fixed when isolating packing. Cgroup
+quota periods and OS scheduling are physical
+timers, not rescaled paper timers. The paper's Section 5 allocates each server
+10% of an entire multicore **machine**, not 0.1 of one core, and Figure 6 reports
+about 80 ms median latency below allocation at its 75% initial load:
+https://www.usenix.org/system/files/nsdi24-wydrowski.pdf
+These facts do not supply a universal worker-count/concurrency target. Do not
+declare equivalence or start a long confirmation merely because capacity or
+normalized plots look similar.
+
 Analysis streams client rows instead of retaining their string dictionaries.
 Exact nearest-rank percentiles use compact numeric arrays (8 bytes per sample),
 partitioned in place without repeatedly sorting full copies. At most three
@@ -448,7 +497,8 @@ The three Figure 6/7 YAML profiles use `allocation: auto` and `burst: auto`:
 these resolve to one quarter of the rounded quota and the rounded quota
 respectively (`.25/K` and `1/K` when exactly representable). Numeric overrides are
 absolute CPU units and must fit the quota; they are not divided again.
-Shared-core defaults use one worker per backend and up to C client OS processes
+Bare-CLI automatic sizing uses one worker per packed backend; Figure 6/7 profiles
+override this with ten. Shared-core layouts use up to C client OS processes
 hosting N independent logical clients. This avoids launching N workers and N
 client processes per backend merely because the fleet is large. Explicit
 worker/client-process counts remain supported. Clients may use up to two SMT

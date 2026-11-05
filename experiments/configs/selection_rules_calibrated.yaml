@@ -5,7 +5,7 @@ time_scale: auto
 label: "Archived calibration: Q_RIF=0.50, Linear lambda=0.10, 8x antagonist"
 servers: auto
 clients: auto
-workers: auto
+workers: 10
 allocation: auto
 burst: auto
 cost_mean: 2562.5

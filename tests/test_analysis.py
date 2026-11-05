@@ -91,7 +91,8 @@ class AnalysisTests(unittest.TestCase):
 
     def test_figure7_defaults_show_tie_controls_and_seed_ranges(self):
         import matplotlib.pyplot as plt
-        policies = [p for p in analysis.POLICIES if p != "least_loaded"] + [
+        policies = [p for p in analysis.POLICIES if p not in {
+            "least_loaded", "least_loaded_cyclic", "least_loaded_random"}] + [
             "least_loaded_cyclic", "least_loaded_random"]
         rows = [{
             "policy": policy, "load": load, "p90_us": 144000, "p99_us": tail,

@@ -26,9 +26,10 @@ ROOT = Path(__file__).resolve().parents[1]
 RAMP_LOADS = [.75, .83, .93, 1.03, 1.14, 1.27, 1.41, 1.57, 1.74]
 SHARED_RAMP_LOADS = [.25, .35, .5, .7, .8, 1, 1.2, 1.4, 1.6]
 POLICIES = [
-    "random", "round_robin", "wrr", "least_loaded", "ll_po2c",
+    "random", "round_robin", "wrr", "least_loaded_random", "ll_po2c",
     "yarp_po2c", "linear", "c3", "prequal",
 ]
+LL_POLICIES = {"least_loaded", "least_loaded_cyclic", "least_loaded_random"}
 ANTAGONIST_PATTERNS = ("exponential", "periodic", "taper", "ramp", "poisson")
 
 
@@ -746,13 +747,14 @@ def run(args, calibration=None):
         raise ValueError("Figure 6 ramp loads must be increasing")
     if len(set(args.loads)) != len(args.loads) or not args.policies or (
         len(set(args.policies)) != len(args.policies) or
-        set(args.policies) - set(POLICIES + ["least_loaded_cyclic", "least_loaded_random"] +
+        set(args.policies) - set(POLICIES + sorted(LL_POLICIES) +
                                  [f"ll_po{d}c" for d in range(1, 11)] +
                                  [f"yarp_po{d}c" for d in (1, 3, 5, 10)])
     ):
         raise ValueError("loads/policies must be unique and policies must be known")
     if args.figure == "7" and not args.no_plot and (
-        set(args.policies) != set(POLICIES) or set(args.loads) != {.7, .9}
+        set(args.policies) - LL_POLICIES != set(POLICIES) - LL_POLICIES
+        or len(set(args.policies) & LL_POLICIES) != 1 or set(args.loads) != {.7, .9}
     ):
         raise ValueError("partial Figure 7 sweeps require --no-plot")
     if args.port < 1024 or args.port + args.servers > 65536:
@@ -996,7 +998,7 @@ def options(argv=None):
     parser.add_argument("--loads", type=float, nargs="+",
                         help="offered load / nominal allocation; Figure 6 shared-core default "
                              "25,35,50,65,80,100,120,140,160%%; dedicated: paper ramp; Figure 7: 70,90%%")
-    parser.add_argument("--policies", choices=POLICIES + ["least_loaded_cyclic", "least_loaded_random"] +
+    parser.add_argument("--policies", choices=list(dict.fromkeys(POLICIES + sorted(LL_POLICIES))) +
                         [f"ll_po{d}c" for d in range(1, 11) if d != 2] +
                         [f"yarp_po{d}c" for d in (1, 3, 5, 10)],
                         nargs="+", default=POLICIES)

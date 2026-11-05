@@ -3,7 +3,7 @@ time_scale: auto
 # Reserve one available physical core for clients; derive the rest from servers.
 servers: auto
 clients: auto
-workers: auto
+workers: 10
 allocation: auto
 burst: auto
 cost_mean: 2562.5

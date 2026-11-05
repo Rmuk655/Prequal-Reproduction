@@ -28,6 +28,22 @@ class RunnerTests(unittest.TestCase):
         topology.start()
         self.addCleanup(topology.stop)
 
+    def test_default_random_ll_ties_and_explicit_legacy_full_comparisons(self):
+        default = runner.options(["--out", "unused", "--figure", "7"])
+        self.assertIn("least_loaded_random", default.policies)
+        self.assertNotIn("least_loaded", default.policies)
+        for variant in sorted(runner.LL_POLICIES):
+            policies = [variant if p in runner.LL_POLICIES else p for p in default.policies]
+            args = runner.options(["--out", "unused", "--figure", "7", "--policies", *policies])
+            with patch.object(runner, "experiment_placement",
+                              side_effect=RuntimeError("policy profile accepted")):
+                with self.assertRaisesRegex(RuntimeError, "policy profile accepted"):
+                    runner.run(args)
+        args = runner.options(["--out", "unused", "--figure", "7", "--policies",
+                               *default.policies, "least_loaded_cyclic"])
+        with self.assertRaisesRegex(ValueError, "partial Figure 7"):
+            runner.run(args)
+
     def test_client_exit_grace_is_duration_aware_and_not_reference_scaled(self):
         args = runner.options(["--out", "unused"])
         self.assertEqual(runner.client_exit_grace(args, 30), 120)
@@ -397,7 +413,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
                         "--out", "unused",
                     ])
                     self.assertEqual((args.servers, args.clients, args.workers),
-                                     (servers, servers, servers))
+                                     (servers, servers, 10))
                     self.assertEqual(args.pool_size, 4 if servers == 9 else 10)
                     self.assertGreater((1 - args.pool_size / servers)
                                        * args.r_probe - args.r_remove, 0)
@@ -408,7 +424,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
     def test_server_override_recalculates_dependents_but_preserves_explicit_settings(self):
         config = str(runner.ROOT / "experiments/configs/selection_rules_calibrated.yaml")
         args = runner.options(["--config", config, "--out", "unused", "--servers", "9"])
-        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 4))
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 10, 4))
         args = runner.options(["--config", config, "--out", "unused", "--servers", "9",
                                "--clients", "18", "--workers", "2", "--pool-size", "4"])
         self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 18, 2, 4))
@@ -425,6 +441,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
                 "--out", "unused", "--servers", "100", "--auto-fit", "--server-cores", "8",
             ])
             self.assertEqual(args.pool_size, 16)
+            self.assertEqual(args.workers, 10)
             self.assertEqual((args.r_probe, args.r_remove), (3, 1))
         args = runner.options(["--out", "unused", "--servers", "200"])
         self.assertEqual(args.pool_size, 32)

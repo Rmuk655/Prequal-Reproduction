@@ -251,6 +251,12 @@ time.sleep(10)
             self.assertIn(.7, options.loads)
             self.assertEqual(options.warmup_seconds, 10 if figure == "6" else 5)
             self.assertEqual(options.client_exit_grace_seconds, 900)
+            self.assertEqual(options.workers, 10)
+        override = reproduce_scaled.options(["--out", "unused", "--server-cores", "8",
+                                             "--workers", "3"])
+        self.assertEqual(reproduce_scaled.figure_options(override, "7", Path("unused")).workers, 3)
+        with self.assertRaises(SystemExit):
+            reproduce_scaled.options(["--out", "unused", "--workers", "0"])
         events = []
         with tempfile.TemporaryDirectory() as directory:
             args.out = Path(directory) / "batch"

@@ -33,7 +33,7 @@ class SweepTests(unittest.TestCase):
                     driver.screen()
                 self.assertEqual({p["clients"] for p in observed[:9]},
                                  {servers, 2 * servers, 4 * servers})
-                self.assertEqual({p["workers"] for p in observed[:9]}, {1, 2, servers})
+                self.assertEqual({p["workers"] for p in observed[:9]}, {1, 2, 10})
                 self.assertTrue(all(p["servers"] == servers and sweep.valid_pool(p)
                                     for p in observed))
                 self.assertTrue(all(sweep.valid_pool(p)
@@ -57,7 +57,7 @@ class SweepTests(unittest.TestCase):
                  patch.object(sweep.runner, "placement", return_value={"servers": 9}) as placement:
                 record = driver.cell(driver.base, "prequal", .9, 301, "screen")
             self.assertEqual(record["status"], "failed")
-            self.assertEqual(seen, [(9, 9, 9, 4)])
+            self.assertEqual(seen, [(9, 9, 10, 4)])
             self.assertEqual(calibrate.call_args.args[0].servers, 9)
             placement.assert_called_once_with(9, 1, 1)
 
@@ -66,7 +66,7 @@ class SweepTests(unittest.TestCase):
             output = Path(directory) / "sweep"
             with patch.object(sweep.runner, "check_cpu_quota"):
                 driver = sweep.Sweep(output, 1, servers_per_core=10, client_cores=2)
-                self.assertEqual((driver.base["servers"], driver.base["workers"]), (90, 1))
+                self.assertEqual((driver.base["servers"], driver.base["workers"]), (90, 10))
                 settings = driver.state["config_settings"]
                 self.assertEqual((settings["allocation"], settings["burst"]), (.025, .1))
                 self.assertEqual(settings["client_processes"], 2)
