@@ -2,16 +2,18 @@
 
 Guide for the final evaluation (live presentation and demo) and for Hari's two tasks. All paths are from the repo root with the venv active.
 
-## 1. Live demo (about 10 minutes, no long runs)
+## 1. Live demo (about 5 minutes of runs, no long runs)
 
 The full figure runs take 30-40 minutes at N=9/10 and hours at N=100, so show their saved plots from `figures/` and run only short jobs live.
 
 | Step | Command | Time | What to say |
 |---|---|---|---|
 | 1. Smoke | `python -m experiments.run_experiment --config experiments/configs/baseline.yaml --out results/demo-smoke` | about 15 s | Four backends, antagonist, clients, metrics end to end |
-| 2. Prequal | `python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml --servers 9 --policies prequal --repeats 1 --repeat-seeds 201 --no-plot --out results/demo-prequal` | about 2 min | Probe pool, HCL selection, async probing at work |
-| 3. Baseline | same as step 2 with `--policies wrr --out results/demo-wrr` | about 2 min | Compare p99 and errors in `summary.csv` |
+| 2. Prequal | `python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml --servers 9 --policies prequal --repeats 1 --repeat-seeds 201 --no-plot --out results/demo-prequal` | about 2.5 min | Probe pool, HCL selection, async probing at work |
+| 3. Baseline | same as step 2 with `--policies wrr --out results/demo-wrr` | about 2.5 min | Compare p99 and errors in `summary.csv` |
 | 4. Plots | open `figures/fig6-*` and `figures/fig7-*` | 2 min | Full reproduction results |
+
+Rehearsal on 2026-11-05 (N=9, seed 201): smoke 17 s, Prequal 147 s, WRR 143 s, all exit 0, 0 failures. At 90% load p99 was 431 ms for Prequal and 2711 ms for WRR; at 70% load 413 ms and 1168 ms. One run, one seed: say "in this run".
 
 Rehearse once the day before and keep `results/demo-*` from the rehearsal as a fallback. Start step 2 first and talk through `docs/design.md` while it runs. Never run the 12-hour sweeps live.
 

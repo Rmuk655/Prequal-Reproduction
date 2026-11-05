@@ -75,6 +75,18 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
 | Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
 
+### Beyond the paper
+
+Checked against the NSDI'24 paper, including Appendix A (arXiv v1): the paper covers the nine policies, probe rate (Fig 8), RIF quantile (Fig 9), pool size 16, error aversion, synchronous mode and the Linear rule sweep (Fig 10, Appendix A). These are reproduction. Not in the paper:
+
+| Item | Where |
+|---|---|
+| Small fleets (N=6, 9, 10, 12) against the paper's 100 replicas | `figures/`, `docs/experiments.md` |
+| LL-Po(d)C for d = 1 to 10, YARP at several probe rates | `--policies` in `experiments/run_experiment.py` |
+| Stale-information sweep, max-probe-age sweep | `experiments/stale_info_sweep.py`, server runs |
+| Packet-capture network analysis | `figures/network-analysis/` |
+| Planned: emulated delay, loss, bandwidth (netem) and an adaptive probe timeout | Hari sections below |
+
 #### Hari: extension
 
 Implement error aversion in `load_balancer/` so a replica that fails fast but reports low load (a sinkhole) is avoided. Optionally add the synchronous probing mode for an async versus sync comparison. The design is in `docs/plan.md` section 5. Deliverables: the implementation, unit tests, an experiment where some backends fail fast, and a figure comparing Prequal with and without the extension.
