@@ -338,6 +338,11 @@ time.sleep(10)
                 "dispatch_us": dispatch, "pool_occupancy": 16, "pool_fallback": 0,
                 "selected_probe_uses": 1, "pool_expired_total": total,
             })
+        phase.add({  # unrouted (past deadline): counter reads 0 and must be ignored
+            "scheduled_us": 3000000, "server": -1, "logical_client": 0,
+            "dispatch_us": 1500000, "pool_occupancy": 0, "pool_fallback": 0,
+            "selected_probe_uses": -1, "pool_expired_total": 0,
+        })
         rows = phase.arrays()
         self.assertEqual(analyze_network.expiry_counts(rows), {2: 6})
         groups = analyze_network.second_groups(rows["scheduled_us"])

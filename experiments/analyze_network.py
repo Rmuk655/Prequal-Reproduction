@@ -202,6 +202,8 @@ def expiry_counts(rows):
     expiry = Counter()
     previous_client = previous_total = None
     for index in order:
+        if rows["server"][index] < 0:
+            continue  # request never routed (already past its deadline): no pool observation
         client = int(rows["logical_client"][index])
         total = int(rows["pool_expired_total"][index])
         if client == previous_client:
