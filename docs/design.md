@@ -106,3 +106,11 @@ Source: `docs/diagrams/hcl.dot` (Graphviz; regenerate with `dot -Tpng -Gdpi=150`
 1. B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, "Load is not what you should balance: Introducing Prequal", NSDI 2024. Local copy: `docs/paper/nsdi24-wydrowski.pdf`.
 2. M. Mitzenmacher, "The Power of Two Choices in Randomized Load Balancing", IEEE Transactions on Parallel and Distributed Systems, 2001.
 3. L. Suresh, M. Canini, S. Schmid, A. Feldmann, "C3: Cutting Tail Latency in Cloud Data Stores via Adaptive Replica Selection", NSDI 2015.
+
+## Overview figures
+
+| Figure | File |
+|---|---|
+| System architecture and how Prequal chooses a server | `figures/design/architecture-overview.jpeg` |
+| Load-balancing algorithms compared (RR, Random, WRR, LL, LL-Po2C, YARP-Po2C, Linear, C3, Prequal) | `figures/design/algorithms-comparison.jpeg` |
+| Target Docker deployment with network monitor (planned: `docker/` files are still empty) | `figures/design/docker-architecture-target.jpeg` |
