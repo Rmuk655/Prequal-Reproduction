@@ -44,3 +44,7 @@ results/ll-candidates/cells/
 !results/ll-candidates/server-distribution.csv
 results/stale_info_sweep/cells/
 results/stale_info_sweep/calibration/
+
+# Local virtualenv and personal notes
+.venv/
+docs/plan.md
