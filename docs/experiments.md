@@ -7,21 +7,23 @@ The antagonist is an embedded CPU-availability controller, not an executable.
 
 ## Build and run
 
-Figure 7 defaults to two load panels, reference-time latency, and an automatic
-full-range axis covering all displayed percentiles and seed ranges with 10%
-headroom. Dark/light bars are mean per-seed p90/p99; black lines span
+Figure 7 defaults to two load panels, reference-time latency, and a focused
+axis covering non-Random/RR/WRR percentiles and seed ranges with 10% headroom.
+This keeps C3, Prequal, Linear, YARP-Po2C and LL variants visible even when the
+three simple baselines have much larger tails. Dark/light bars are mean per-seed p90/p99; black lines span
 the minimum and maximum per-seed p99, not a confidence interval. Finite values
 beyond the axis retain their numeric labels with `>`; TO/ERR denotes censored
 quantiles. LL cyclic/random tie controls are included when present.
 Use `--figure7-max-ms 5000` to explicitly cap the axis, or `--no-reference-time`
-for wall-clock milliseconds. `--figure7-max-ms auto` selects automatic scaling.
+for wall-clock milliseconds. `--figure7-max-ms auto` fits all policies;
+`--figure7-max-ms focus` selects the default focused scaling.
 These display defaults do not change experiment timing or Figure 6.
 
 Redraw an existing Figure 7 without raw data or a new experiment:
 
 ```sh
 python -m metrics.analysis --from-summaries "$RUN/manifest.json" \
-  --figure7-max-ms auto --out "$RUN/redraw-full-range"
+  --figure7-max-ms focus --out "$RUN/redraw-focused"
 ```
 
 This uses the adjacent `summary.csv`. A saved `figure7-replot.json` can be used

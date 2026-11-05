@@ -112,13 +112,34 @@ class AnalysisTests(unittest.TestCase):
         } for load in (.7, .9) for policy in analysis.POLICIES for seed in (0, 1)]
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
-                analysis.plot_figure7(rows, Path(directory), display_scale=2)
+                analysis.plot_figure7(rows, Path(directory), display_scale=2, display_limit_ms=None)
                 figure = plt.gcf()
         for ax in figure.axes:
             self.assertAlmostEqual(ax.get_xlim()[1], 3300)
             self.assertTrue(all(bar.get_width() < 3300 for bar in ax.patches))
             self.assertFalse(any(">" in text.get_text() for text in ax.texts))
             self.assertEqual(max(max(line.get_xdata()) for line in ax.lines), 3000)
+        plt.close(figure)
+
+    def test_default_focus_ignores_simple_baseline_tails_but_retains_their_labels(self):
+        import matplotlib.pyplot as plt
+        simple = {"random", "round_robin", "wrr"}
+        rows = [{
+            "policy": policy, "load": load,
+            "p90_us": 1000000 if policy in simple else 100000,
+            "p99_us": 6000000 if policy in simple else 500000,
+            "p90_timeout": False, "p90_censored": False,
+            "p99_timeout": False, "p99_censored": False,
+        } for load in (.7, .9) for policy in analysis.POLICIES]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.plot_figure7(rows, Path(directory))
+                figure = plt.gcf()
+        for ax in figure.axes:
+            self.assertAlmostEqual(ax.get_xlim()[1], 550)
+            self.assertIn("6000>", [text.get_text() for text in ax.texts])
+            self.assertIn("500", [text.get_text() for text in ax.texts])
+            self.assertEqual(ax.patches[0].get_width(), 550)
         plt.close(figure)
 
     def test_figure7_replots_from_manifest_and_csv_without_raw_files(self):

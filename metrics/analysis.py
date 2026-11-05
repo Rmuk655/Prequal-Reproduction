@@ -469,14 +469,14 @@ def replot_figure6(bundle_path, output):
 
 
 def plot_figure7(summary, output, label="", display_scale=1, reference_time=True,
-                 display_limit_ms=None):
+                 display_limit_ms="focus"):
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
 
     if not math.isfinite(display_scale) or display_scale <= 0:
         raise ValueError("Figure 7 display scale must be finite and positive")
-    if display_limit_ms is not None and (
+    if display_limit_ms not in (None, "focus") and (
         not math.isfinite(display_limit_ms) or display_limit_ms <= 0
     ):
         raise ValueError("Figure 7 display limit must be finite and positive")
@@ -493,9 +493,12 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
     optional = {"least_loaded", "least_loaded_cyclic", "least_loaded_random"}
     styles = [style for style in styles if style[0] not in optional or style[0] in present]
     divisor = display_scale if reference_time else 1
-    if display_limit_ms is None:
+    if display_limit_ms in (None, "focus"):
+        axis_policies = {style[0] for style in styles}
+        if display_limit_ms == "focus":
+            axis_policies -= {"random", "round_robin", "wrr"}
         values = [row[name] / 1000 / divisor for row in summary
-                  if row["policy"] in {style[0] for style in styles}
+                  if row["policy"] in axis_policies
                   and any(abs(row["load"] - load) < 1e-6 for load in (.7, .9))
                   for name in ("p90_us", "p99_us")]
         if not values or any(not math.isfinite(v) or v < 0 for v in values):
@@ -550,6 +553,8 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
     ], loc="lower right")
     axis_note = ("Automatic full-range axis; " if display_limit_ms is None else
                  f"Bars truncate at {limit:g} ms (>); ")
+    if display_limit_ms == "focus":
+        axis_note = f"Axis fits non-Random/RR/WRR policies; longer bars truncate at {limit:g} ms (>); "
     fig.suptitle((label or "Scaled real-process measurements") + "\n"
                  "Mean per-repeat percentiles. " + axis_note +
                  "TO/ERR marks a censored repeat.", fontsize=10)
@@ -594,7 +599,7 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
 
 def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
             latency_window_s=None, reference_time=None, cpu_window_s=None, minimum_load=None,
-            figure7_max_ms=None):
+            figure7_max_ms="focus"):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
@@ -655,14 +660,16 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
 
 
 def figure7_axis_limit(value):
+    if value == "focus":
+        return "focus"
     if value == "auto":
         return None
     try:
         limit = float(value)
     except ValueError as error:
-        raise argparse.ArgumentTypeError("use auto or a positive finite millisecond limit") from error
+        raise argparse.ArgumentTypeError("use focus, auto or a positive finite millisecond limit") from error
     if not math.isfinite(limit) or limit <= 0:
-        raise argparse.ArgumentTypeError("use auto or a positive finite millisecond limit")
+        raise argparse.ArgumentTypeError("use focus, auto or a positive finite millisecond limit")
     return limit
 
 
@@ -679,7 +686,7 @@ if __name__ == "__main__":
     parser.add_argument("--reference-time", action=argparse.BooleanOptionalAction, default=None,
                         help="normalize time/latency (default: on for both figures)")
     parser.add_argument("--figure7-max-ms", type=figure7_axis_limit, default=argparse.SUPPRESS,
-                        help="auto or positive maximum in displayed ms (default: auto; "
+                        help="focus, auto (full range), or positive maximum in displayed ms (default: focus; "
                              "saved replot bundles retain their original view)")
     parser.add_argument("--cpu-window-seconds", type=float,
                         help="Figure 6 wall-clock CPU window (default: five reference seconds)")
@@ -702,4 +709,4 @@ if __name__ == "__main__":
         analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
                 latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
                 cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
-                figure7_max_ms=getattr(args, "figure7_max_ms", None))
+                figure7_max_ms=getattr(args, "figure7_max_ms", "focus"))
