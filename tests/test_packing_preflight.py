@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import patch
 
 from experiments import packing_preflight as preflight
+from experiments import packing_mini_run
 from experiments import run_experiment as runner
 
 
@@ -110,6 +111,26 @@ class PackingPreflightTests(unittest.TestCase):
             self.assertEqual(state["status"], "rejected")
             self.assertEqual(len(state["reports"]["packed"]), 4)
             self.assertTrue(state["checks"])
+
+    def test_mini_run_reuse_rejects_incomplete_or_different_workload(self):
+        args = runner.options(["--servers", "9", "--workers", "10", "--out", "unused"])
+        manifest = {"status": "complete", "reference_settings": {
+            key: str(value) if isinstance(value, Path) else value
+            for key, value in vars(args).items()
+        }}
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            self.assertEqual(packing_mini_run.completed_measurement(path, args), manifest)
+            manifest["reference_settings"]["workers"] = 1
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "different settings"):
+                packing_mini_run.completed_measurement(path, args)
+            manifest["reference_settings"]["workers"] = 10
+            manifest["status"] = "failed"
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "incomplete"):
+                packing_mini_run.completed_measurement(path, args)
 
 
 if __name__ == "__main__":

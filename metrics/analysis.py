@@ -339,7 +339,7 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
     axes[1].set_ylim(bottom=0)
     settings = manifest["settings"]
     shared = settings.get("servers_per_core", 1) > 1
-    window_s = cpu_window_s if cpu_window_s is not None else (5 if shared else 1)
+    window_s = cpu_window_s if cpu_window_s is not None else factor
     samples = [] if cpu_points is None else cpu_points
     if cpu_points is None:
         for index in indices:
@@ -636,7 +636,7 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
         combine_seeds = True if combine_seeds is None else combine_seeds
         reference_time = True if reference_time is None else reference_time
         latency_window_s = scale if latency_window_s is None else latency_window_s
-        cpu_window_s = 5 * scale if cpu_window_s is None else cpu_window_s
+        cpu_window_s = scale if cpu_window_s is None else cpu_window_s
         if minimum_load is None:
             minimum_load = .5 if any(p["load"] >= .5 for p in manifest["trials"][0]["phases"]) else 0
         plot_figure6(manifest, output, combine_seeds=combine_seeds,
@@ -689,7 +689,7 @@ if __name__ == "__main__":
                         help="focus, auto (full range), or positive maximum in displayed ms (default: focus; "
                              "saved replot bundles retain their original view)")
     parser.add_argument("--cpu-window-seconds", type=float,
-                        help="Figure 6 wall-clock CPU window (default: five reference seconds)")
+                        help="Figure 6 wall-clock CPU window (default: one reference second)")
     parser.add_argument("--minimum-load", type=float,
                         help="Figure 6 display cutoff (default: .5 when present; 0 shows all lead-ins)")
     args = parser.parse_args()

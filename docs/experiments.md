@@ -80,6 +80,26 @@ python -u -m experiments.packing_preflight --servers 100 \
   --out "$HOME/prequal-results/packing-screen-$(date +%Y%m%d-%H%M%S)"
 ```
 
+For a broader **short calibrated policy comparison** on a host with eleven
+available physical cores:
+
+```sh
+MPLBACKEND=Agg OPENBLAS_NUM_THREADS=1 python -u -m experiments.packing_mini_run \
+  --servers 9 --packing 3 \
+  --out "$HOME/prequal-results/packing-mini-$(date +%Y%m%d-%H%M%S)"
+```
+
+This compares the same nine servers/clients, ten workers per server and seed
+201 on dedicated cores versus three servers per core. Both layouts get fresh
+CPU calibration and shared client-start antagonist clocks. Random, RR, WRR,
+YARP-Po2C, Linear, C3 and Prequal run at 70% load; short 50%/110% Figure 6 ramps
+then check CPU/latency plotting using the same model. Six-reference-second
+phases and two seconds of warmup keep this a diagnostic, not a benchmark or a
+paper-fidelity gate. It saves `packing-comparison.png/.csv`, workload reports
+and both Figure 6 plots before pruning raw rows. `--keep-raw` preserves them.
+`--resume` can reuse matching completed measurements from a failed driver run;
+it does not resume a partially measured phase.
+
 Client execution has a separate process watchdog: scheduled duration plus one
 request-timeout interval for drain, then an exit grace of
 `max(120 wall seconds, 5% of scheduled duration)`. Override the grace with
@@ -357,10 +377,12 @@ CPU plots still measure **work-thread CPU only**, not the whole-cgroup CPU.
 Figure 6 normalizes each backend by **its own scaled allocation**, not by a
 whole physical core: with 13 backends/core, 100% on the plot means 1.9225% of
 one core; its whole-process cap is 7.69% of a core. Do not divide the plotted
-percentage by 13 again. Figure 6 CPU heatmaps now default to aligned **five
+percentage by 13 again. Figure 6 CPU heatmaps now default to aligned **one
 reference-second** windows of cumulative CPU counters (one
 observation/backend/window), rather than ratios over short, jittery logging
-intervals. Each run multiplies that window by its own recorded time scale;
+intervals. Previously five reference seconds were averaged, which hid short
+CPU changes in small fleets; this was smoothing, not a second time-scale
+division. Each run multiplies the new one-second window by its own time scale;
 there is no fixed 71-second window or dependency on a 100-server fleet.
 Counter values are interpolated at covered window
 boundaries; no uncovered windows are extrapolated and no utilization values
@@ -579,7 +601,7 @@ cannot remove differences from shared-core scheduling, antagonist behavior or
 the different load ramp.
 
 `--cpu-window-seconds` independently sets the CPU counter window in wall-clock
-seconds. For this Figure 6 run, five reference seconds correspond to
+seconds. For that historical Figure 6 view, five reference seconds correspond to
 `5 * 14.28084061371768 = 71.4042030685884` wall-clock seconds. This is a declared
 averaging choice, not a reconstruction of the paper's unspecified Figure 6
 window. CPU utilization remains work-thread CPU divided by nominal allocation;
