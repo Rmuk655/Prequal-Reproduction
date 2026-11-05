@@ -469,14 +469,16 @@ def replot_figure6(bundle_path, output):
 
 
 def plot_figure7(summary, output, label="", display_scale=1, reference_time=True,
-                 display_limit_ms=1000 / 3):
+                 display_limit_ms=None):
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
 
     if not math.isfinite(display_scale) or display_scale <= 0:
         raise ValueError("Figure 7 display scale must be finite and positive")
-    if not math.isfinite(display_limit_ms) or display_limit_ms <= 0:
+    if display_limit_ms is not None and (
+        not math.isfinite(display_limit_ms) or display_limit_ms <= 0
+    ):
         raise ValueError("Figure 7 display limit must be finite and positive")
     styles = [
         ("round_robin", "RoundRobin", "#990000"), ("random", "Random", "#995000"),
@@ -491,7 +493,16 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
     optional = {"least_loaded", "least_loaded_cyclic", "least_loaded_random"}
     styles = [style for style in styles if style[0] not in optional or style[0] in present]
     divisor = display_scale if reference_time else 1
-    limit = display_limit_ms
+    if display_limit_ms is None:
+        values = [row[name] / 1000 / divisor for row in summary
+                  if row["policy"] in {style[0] for style in styles}
+                  and any(abs(row["load"] - load) < 1e-6 for load in (.7, .9))
+                  for name in ("p90_us", "p99_us")]
+        if not values or any(not math.isfinite(v) or v < 0 for v in values):
+            raise ValueError("Figure 7 needs finite nonnegative latency percentiles")
+        limit = max(1., max(values) * 1.1)
+    else:
+        limit = display_limit_ms
     fig, axes = plt.subplots(2, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
     for ax, load in zip(axes, (.7, .9)):
         for i, (policy, _, color) in enumerate(styles):
@@ -537,8 +548,10 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
         Patch(color="#555555", label="p90"), Patch(color="#bbbbbb", label="p99"),
         plt.Line2D([0], [0], color="black", label="p99 seed min-max (not a CI)"),
     ], loc="lower right")
+    axis_note = ("Automatic full-range axis; " if display_limit_ms is None else
+                 f"Bars truncate at {limit:g} ms (>); ")
     fig.suptitle((label or "Scaled real-process measurements") + "\n"
-                 f"Mean per-repeat percentiles. Bars truncate at {limit:g} ms (>); "
+                 "Mean per-repeat percentiles. " + axis_note +
                  "TO/ERR marks a censored repeat.", fontsize=10)
     save_plot(fig, output, "figure7")
     plt.close(fig)
@@ -550,9 +563,20 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
         stream.write("\n")
 
 
-def replot_saved(bundle_path, output):
-    bundle = json.loads(Path(bundle_path).read_text())
+def replot_saved(bundle_path, output, figure7_max_ms="saved"):
+    bundle_path = Path(bundle_path)
+    bundle = json.loads(bundle_path.read_text())
+    if bundle.get("figure") == "7" and "trials" in bundle:
+        from experiments.retain_results import certified_summary, summary_rows
+
+        rows = summary_rows(bundle_path.parent / "summary.csv")
+        if not certified_summary(bundle, rows):
+            raise ValueError("Figure 7 summary does not match the manifest trials")
+        bundle = {"version": 1, "figure": "7", "summary": rows,
+                  "settings": bundle["settings"], "timing": bundle.get("timing", {})}
     if bundle.get("figure") != "7":
+        if figure7_max_ms != "saved":
+            raise ValueError("--figure7-max-ms applies only to Figure 7 summaries")
         return replot_figure6(bundle_path, output)
     if bundle.get("version") != 1:
         raise ValueError("unsupported Figure 7 replot bundle version")
@@ -563,12 +587,14 @@ def replot_saved(bundle_path, output):
         factor = bundle.get("timing", {}).get("factor", 1)
         options = {"label": bundle["settings"].get("label", ""),
                    "display_scale": factor, "reference_time": True}
+    if figure7_max_ms != "saved":
+        options = {**options, "display_limit_ms": figure7_max_ms}
     plot_figure7(bundle["summary"], output, **options)
 
 
 def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
             latency_window_s=None, reference_time=None, cpu_window_s=None, minimum_load=None,
-            figure7_max_ms=1000 / 3):
+            figure7_max_ms=None):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
@@ -628,20 +654,33 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
     return summary
 
 
+def figure7_axis_limit(value):
+    if value == "auto":
+        return None
+    try:
+        limit = float(value)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError("use auto or a positive finite millisecond limit") from error
+    if not math.isfinite(limit) or limit <= 0:
+        raise argparse.ArgumentTypeError("use auto or a positive finite millisecond limit")
+    return limit
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("manifest", nargs="?")
     parser.add_argument("--out", type=Path, help="new directory for analysis; preserve original plots")
     parser.add_argument("--from-summaries", type=Path, metavar="REPLOT_JSON",
-                        help="redraw Figure 6/7 from saved plot inputs; no raw CSVs")
+                        help="redraw saved plot inputs, or Figure 7 manifest + summary.csv; no raw CSVs")
     parser.add_argument("--combine-seeds", action=argparse.BooleanOptionalAction, default=None,
                         help="Figure 6: mean per-seed percentiles with min-max shading (default: on)")
     parser.add_argument("--latency-window-seconds", type=float,
                         help="Figure 6 wall-clock bin width (default: one reference second)")
     parser.add_argument("--reference-time", action=argparse.BooleanOptionalAction, default=None,
                         help="normalize time/latency (default: on for both figures)")
-    parser.add_argument("--figure7-max-ms", type=float, default=1000 / 3,
-                        help="Figure 7 axis maximum in displayed ms (default: 333.333)")
+    parser.add_argument("--figure7-max-ms", type=figure7_axis_limit, default=argparse.SUPPRESS,
+                        help="auto or positive maximum in displayed ms (default: auto; "
+                             "saved replot bundles retain their original view)")
     parser.add_argument("--cpu-window-seconds", type=float,
                         help="Figure 6 wall-clock CPU window (default: five reference seconds)")
     parser.add_argument("--minimum-load", type=float,
@@ -651,14 +690,16 @@ if __name__ == "__main__":
         if args.manifest or args.out is None or any(value is not None for value in (
             args.combine_seeds, args.latency_window_seconds, args.reference_time,
             args.cpu_window_seconds, args.minimum_load,
-        )) or args.figure7_max_ms != 1000 / 3:
+        )):
             parser.error("--from-summaries requires --out and cannot be combined with a manifest "
-                         "or plot overrides; changing aggregation requires raw CSVs")
-        replot_saved(args.from_summaries, args.out)
+                         "or aggregation overrides; changing aggregation requires raw CSVs")
+        replot_saved(args.from_summaries, args.out,
+                     **({"figure7_max_ms": args.figure7_max_ms}
+                        if hasattr(args, "figure7_max_ms") else {}))
     else:
         if args.manifest is None:
             parser.error("provide a manifest or --from-summaries")
         analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
                 latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
                 cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
-                figure7_max_ms=args.figure7_max_ms)
+                figure7_max_ms=getattr(args, "figure7_max_ms", None))

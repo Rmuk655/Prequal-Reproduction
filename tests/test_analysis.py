@@ -48,6 +48,11 @@ class AnalysisTests(unittest.TestCase):
                 analysis.replot_saved(bundle, replay)
                 self.assertEqual((Path(directory) / "figure7.png").read_bytes(),
                                  (replay / "figure7.png").read_bytes())
+                auto_replay = Path(directory) / "auto-replay"
+                analysis.replot_saved(bundle, auto_replay, figure7_max_ms=None)
+                self.assertIsNone(json.loads(
+                    (auto_replay / "figure7-replot.json").read_text()
+                )["options"]["display_limit_ms"])
         ax = figure.axes[0]
         self.assertEqual(figure.axes[-1].get_xlabel(), "Latency (ms)")
         self.assertEqual(ax.get_xlim(), (0, 1250))
@@ -88,7 +93,7 @@ class AnalysisTests(unittest.TestCase):
                                       reference_time=True)
                 figure = plt.gcf()
         ax = figure.axes[0]
-        self.assertEqual(ax.get_xlim(), (0, 1000 / 3))
+        self.assertEqual(ax.get_xlim(), (0, 44))
         self.assertIn("reference time", figure.axes[-1].get_xlabel())
         self.assertEqual({text.get_text() for text in ax.texts}, {"10", "40"})
         self.assertAlmostEqual(ax.patches[0].get_width(), 40)
@@ -96,6 +101,53 @@ class AnalysisTests(unittest.TestCase):
         bounds = [text.get_window_extent(figure.canvas.get_renderer()) for text in ax.texts]
         self.assertFalse(any(a.overlaps(b) for i, a in enumerate(bounds) for b in bounds[i + 1:]))
         plt.close(figure)
+
+    def test_auto_axis_includes_largest_seed_tail_in_displayed_units(self):
+        import matplotlib.pyplot as plt
+        rows = [{
+            "policy": policy, "load": load, "p90_us": 700000,
+            "p99_us": 3400000 if seed == 0 else 6000000,
+            "p90_timeout": False, "p90_censored": False,
+            "p99_timeout": False, "p99_censored": False,
+        } for load in (.7, .9) for policy in analysis.POLICIES for seed in (0, 1)]
+        with tempfile.TemporaryDirectory() as directory:
+            with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                analysis.plot_figure7(rows, Path(directory), display_scale=2)
+                figure = plt.gcf()
+        for ax in figure.axes:
+            self.assertAlmostEqual(ax.get_xlim()[1], 3300)
+            self.assertTrue(all(bar.get_width() < 3300 for bar in ax.patches))
+            self.assertFalse(any(">" in text.get_text() for text in ax.texts))
+            self.assertEqual(max(max(line.get_xdata()) for line in ax.lines), 3000)
+        plt.close(figure)
+
+    def test_figure7_replots_from_manifest_and_csv_without_raw_files(self):
+        rows = [{
+            "policy": policy, "load": load, "repeat": 0, "p90_us": 700000, "p99_us": 3400000,
+            "p90_timeout": False, "p90_censored": False,
+            "p99_timeout": False, "p99_censored": False,
+        } for load in (.7, .9) for policy in analysis.POLICIES]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = {
+                "figure": "7", "status": "complete", "settings": {},
+                "timing": {"factor": 1.1},
+                "trials": [{"repeat": 0, "path": str(root / "absent-raw"),
+                            "phases": [{"policy": row["policy"], "load": row["load"]}]}
+                           for row in rows],
+            }
+            path = root / "manifest.json"
+            path.write_text(json.dumps(manifest))
+            with (root / "summary.csv").open("w") as stream:
+                writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+                writer.writeheader()
+                writer.writerows(rows)
+            with patch.object(analysis, "save_plot"):
+                analysis.replot_saved(path, root / "redraw", figure7_max_ms=None)
+            saved = json.loads((root / "redraw/figure7-replot.json").read_text())
+            self.assertEqual(saved["options"]["display_scale"], 1.1)
+            self.assertIsNone(saved["options"]["display_limit_ms"])
+            self.assertEqual(saved["summary"][0]["p99_us"], 3400000)
 
     def test_figure7_defaults_show_tie_controls_and_seed_ranges(self):
         import matplotlib.pyplot as plt
@@ -118,7 +170,7 @@ class AnalysisTests(unittest.TestCase):
                 figure = plt.gcf()
         self.assertEqual(len(figure.axes), 2)
         for ax in figure.axes:
-            self.assertEqual(ax.get_xlim(), (0, 1000 / 3))
+            self.assertEqual(ax.get_xlim(), (0, 44))
             self.assertEqual(list(ax.lines[0].get_xdata()), [20, 40])
             names = [tick.get_text() for tick in ax.get_yticklabels()]
             self.assertIn("LL-random", names)
