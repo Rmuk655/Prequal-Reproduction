@@ -87,9 +87,39 @@ Fill in `docker/Dockerfile.backend`, `docker/Dockerfile.load-balancer` and `dock
 - Free-tier cloud VMs in different regions, which give real wide-area latency and are the strongest case for the deployment bonus.
 - The GitHub Actions hosted runner, already used in `.github/workflows/prequal-100x100.yml`.
 
-#### Hari: network realism
+#### Live demo (short runs, no 12-hour sweep)
 
-Add latency, packet loss and bandwidth limits between clients and backends, using `tc netem` inside the containers or namespaces (needs `NET_ADMIN` or root). Run Figure 6, or a subset of Figure 7, with a few settings (for example 1, 10 and 50 ms one-way delay, 0.1% and 1% loss, and a rate limit) and compare against the localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so watch the probe timeout counts. Deliverables: results, a figure, and a section in `docs/experiments.md` with the exact commands.
+The full Figure 6/7 runs take 30-40 minutes at N=9/10 and hours at N=100, so the demo uses short runs. Show the measured numbers from `figures/` for the full runs. Commands (from the repo root, venv active, `MPLBACKEND=Agg`):
+
+```sh
+# 1. About 15 s: layout check on a 4-server smoke config.
+python -m experiments.run_experiment --config experiments/configs/baseline.yaml --out results/demo-smoke
+
+# 2. About 2 min each: Prequal alone at N=9, one repeat, one load level set (no plot).
+python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml \
+  --servers 9 --policies prequal --repeats 1 --repeat-seeds 201 --no-plot --out results/demo-prequal
+# Same with a baseline policy for comparison: change `--policies prequal` to `--policies wrr` (or random, round_robin).
+```
+
+Rehearse these before the evaluation and keep the output folders ready in case the live run fails.
+
+#### Hari: network realism (re-run under realistic networks)
+
+Goal: repeat a short run with delay, loss and a bandwidth limit between clients and backends, and compare against the localhost baseline. Every run uses `127.0.0.1` (backend ports from 19000), so emulating the network on the loopback device `lo` needs no code change and no Docker.
+
+```sh
+# Needs root (sudo) and the netem kernel module. Test that this command succeeds first.
+sudo tc qdisc add dev lo root netem delay 10ms loss 0.1% rate 100mbit
+# Run the same short job as the demo (Prequal and one baseline policy), writing to a new folder per setting.
+python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml \
+  --servers 9 --policies prequal wrr --repeats 1 --repeat-seeds 201 --no-plot --out results/net-d10-l0.1
+# ALWAYS remove the emulation afterwards; it affects all localhost traffic.
+sudo tc qdisc del dev lo root
+```
+
+Settings to run: delay 1, 10 and 50 ms (each packet is delayed once per direction, so the round trip is twice that), loss 0, 0.1% and 1%, and one rate limit (for example `rate 10mbit`), plus the plain localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so record the probe timeout counts, p99 latency and error rate from `summary.csv`. Deliverables: the results, a figure (p99 against delay and loss, Prequal against the baseline), and a section in `docs/experiments.md` with the exact commands used.
+
+Not yet tested: WSL2 kernels often lack the `sch_netem` module. If the `tc` command fails, run it on a Linux VM (VirtualBox, Multipass) or use Linux network namespaces with veth pairs. The IITH AI server has no root, so it cannot apply netem.
 
 #### Original remaining work (initial plan, superseded)
 
