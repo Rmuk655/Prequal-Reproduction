@@ -1,0 +1,110 @@
+import copy
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from experiments import packing_preflight as preflight
+from experiments import run_experiment as runner
+
+
+class PackingPreflightTests(unittest.TestCase):
+    def setUp(self):
+        cores = patch.object(runner, "physical_cores",
+                             return_value=[[2 * i, 2 * i + 1] for i in range(9)])
+        cores.start()
+        self.addCleanup(cores.stop)
+
+    def reports(self):
+        phases = []
+        for policy in preflight.POLICIES:
+            for seed in (201, 202):
+                row = {metric: 1. for metric, _, _ in preflight.CHECKS}
+                row.update(policy=policy, seed=seed, failures=0,
+                           selected_probe_age_over_tau_mean=.2)
+                phases.append({"phases": [row]})
+        return {"reference": phases, "packed": copy.deepcopy(phases)}
+
+    def test_matched_pilots_preserve_model_and_only_change_packing_and_clock(self):
+        args = runner.options(["--servers", "100", "--auto-fit", "--workers", "10",
+                               "--out", "unused"])
+        before = copy.deepcopy(vars(args))
+        reference = preflight.pilot_options(args, Path("reference"), False)
+        packed = preflight.pilot_options(args, Path("packed"), True)
+        self.assertEqual((reference.servers, packed.servers), (7, 7))
+        self.assertEqual((reference.clients, packed.clients), (7, 7))
+        self.assertEqual((reference.workers, packed.workers), (10, 10))
+        self.assertEqual((reference.servers_per_core, packed.servers_per_core), (1, 15))
+        self.assertEqual(reference.repeat_seeds, packed.repeat_seeds)
+        self.assertEqual(reference.client_processes, packed.client_processes)
+        self.assertEqual(reference.cost_mean, packed.cost_mean)
+        self.assertEqual(reference.antagonist_on_ms, packed.antagonist_on_ms)
+        self.assertAlmostEqual(reference.allocation, packed.allocation / packed.burst)
+        self.assertFalse(reference.auto_fit)
+        self.assertFalse(packed.auto_fit)
+        self.assertTrue(packed.skip_workload_preflight)
+        self.assertEqual(vars(args), before)
+        args.time_scale = "30"
+        reference = preflight.pilot_options(args, Path("reference"), False)
+        self.assertAlmostEqual(float(reference.time_scale), 30 * runner.backend_cpu_quota(args))
+
+    def test_screen_rejects_occupancy_drift_and_missing_freshness_not_policy_rankings(self):
+        reports = self.reports()
+        self.assertTrue(all(c["within_tolerance"] for c in preflight.compare(reports)))
+        for report in reports["packed"]:
+            row = report["phases"][0]
+            row["mean_client_outstanding"] = .01
+            row["selected_probe_age_over_tau_mean"] = None
+        checks = preflight.compare(reports)
+        self.assertTrue(any(not c["within_tolerance"] and c["metric"] == "mean_client_outstanding"
+                            for c in checks))
+        self.assertTrue(any(not c["within_tolerance"]
+                            and c["metric"] == "selected_probe_age_over_tau_mean" for c in checks))
+        reports["packed"][0]["phases"][0]["seed"] = 999
+        with self.assertRaisesRegex(ValueError, "seed sets"):
+            preflight.compare(reports)
+
+    def test_preflight_only_and_rejection_never_start_full_measurement(self):
+        for rejected in (False, True):
+            with self.subTest(rejected=rejected), tempfile.TemporaryDirectory() as root:
+                output = Path(root) / "run"
+                args = runner.options(["--servers", "100", "--auto-fit", "--preflight-only",
+                                       "--out", str(output)])
+                with patch.object(runner, "check_cpu_quota"), \
+                        patch.object(preflight, "run", return_value={"status": "passed"}) as gate, \
+                        patch.object(runner, "calibrate") as calibration, \
+                        patch.object(runner, "trial") as trial:
+                    if rejected:
+                        gate.side_effect = RuntimeError("packing preflight rejected")
+                        with self.assertRaisesRegex(RuntimeError, "preflight rejected"):
+                            runner.run(args)
+                    else:
+                        manifest = runner.run(args)
+                        self.assertEqual(manifest["status"], "preflight_complete")
+                    calibration.assert_not_called()
+                    trial.assert_not_called()
+                saved = json.loads((output / "manifest.json").read_text())
+                self.assertEqual(saved["trials"], [])
+                self.assertEqual(saved["status"], "failed" if rejected else "preflight_complete")
+
+    def test_rejected_screen_persists_report_and_trial_evidence(self):
+        args = runner.options(["--servers", "100", "--auto-fit", "--out", "unused"])
+        reports = self.reports()["reference"]
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "screen"
+            assessments = copy.deepcopy(reports) + copy.deepcopy(reports)
+            for report in assessments[4:]:
+                report["phases"][0]["mean_client_outstanding"] = .01
+            with patch.object(runner, "run", return_value={"trials": [0] * 4}), \
+                    patch.object(preflight.workload_preflight, "assess", side_effect=assessments):
+                with self.assertRaisesRegex(RuntimeError, "long measurement not started"):
+                    preflight.run(args, output)
+            state = json.loads((output / "packing-preflight.json").read_text())
+            self.assertEqual(state["status"], "rejected")
+            self.assertEqual(len(state["reports"]["packed"]), 4)
+            self.assertTrue(state["checks"])
+
+
+if __name__ == "__main__":
+    unittest.main()

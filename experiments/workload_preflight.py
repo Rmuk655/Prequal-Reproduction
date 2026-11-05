@@ -1,9 +1,13 @@
 """Audit saved workload dynamics before accepting an expensive reproduction."""
 
 import argparse
+from array import array
 import csv
 import json
 from pathlib import Path
+import statistics
+
+import numpy as np
 
 from metrics.analysis import RequestSamples, iter_requests, validate_client_files
 
@@ -22,6 +26,9 @@ def assess(manifest_path, trial_index=0):
     totals = [dict(successes=0, service_us=0., response_us=0., client_area_us=0.,
                    local_observations=0, local_zero=0, tied=0, ties=0,
                    server_rif_area=0., cpu_us=0.) for _ in intervals]
+    distributions = [{key: array("d") for key in ("service", "queue", "probe_age")}
+                     for _ in intervals]
+    fleet_cpu = [[] for _ in intervals]
     for record in iter_requests(trial["path"]):
         scheduled = int(record["scheduled_us"])
         dispatch = int(record["dispatch_us"])
@@ -41,6 +48,13 @@ def assess(manifest_path, trial_index=0):
                 total["successes"] += 1
                 total["service_us"] += float(record["service_time_us"])
                 total["response_us"] += float(record["server_latency_us"])
+                distributions[index]["service"].append(float(record["service_time_us"]))
+                distributions[index]["queue"].append(max(
+                    0, float(record["server_latency_us"]) - float(record["service_time_us"])
+                ))
+                age = float(record.get("selected_probe_age_us", -1))
+                if age >= 0:
+                    distributions[index]["probe_age"].append(age)
             local = int(record.get("local_rif", -1))
             ties = int(record.get("minimum_ties", 0))
             if local >= 0 and ties > 0:
@@ -55,6 +69,7 @@ def assess(manifest_path, trial_index=0):
         server = int(path.stem.split("-")[1])
         previous = None
         first = last = None
+        server_cpu = [0.] * len(intervals)
         with path.open(newline="") as stream:
             for record in csv.DictReader(stream, strict=True):
                 time = (trial["server_starts_us"][server] + int(record["elapsed_us"])
@@ -66,17 +81,25 @@ def assess(manifest_path, trial_index=0):
                     before, before_cpu, before_rif = previous
                     if time <= before or cpu < before_cpu:
                         raise ValueError(f"nonmonotonic backend metrics: {path}")
-                    for (start, end), total in zip(intervals, totals):
+                    for index, ((start, end), total) in enumerate(zip(intervals, totals)):
                         overlap = max(0, min(time, end) - max(before, start))
                         total["server_rif_area"] += before_rif * overlap
-                        total["cpu_us"] += (cpu - before_cpu) * overlap / (time - before)
+                        used = (cpu - before_cpu) * overlap / (time - before)
+                        total["cpu_us"] += used
+                        server_cpu[index] += used
                 previous = time, cpu, rif
         if first is None or any(first > start or last < end for start, end in intervals):
             raise ValueError(f"backend metrics do not cover measurement windows: {path}")
+        for used, values in zip(server_cpu, fleet_cpu):
+            values.append(used)
     factor = manifest.get("timing", {}).get("factor", 1)
+    calibrated_cpu = manifest.get("calibration", {}).get("calibrated_expected_cpu_us")
+    tau = calibrated_cpu / settings["allocation"] if calibrated_cpu is not None else None
+    if tau is not None and tau <= 0:
+        raise ValueError("calibrated service-time unit must be positive")
     result = []
-    for phase, (start, end), measured, total in zip(
-        trial["phases"], intervals, samples, totals
+    for phase, (start, end), measured, total, numeric, worker_cpu in zip(
+        trial["phases"], intervals, samples, totals, distributions, fleet_cpu
     ):
         duration = end - start
         summary = measured.summarize(duration)
@@ -88,6 +111,17 @@ def assess(manifest_path, trial_index=0):
             raise ValueError(f"nonpositive mean service time: {phase}")
         qps = summary["requests"] / duration
         observations = total["local_observations"]
+        percentiles = {}
+        for name, values in numeric.items():
+            if values:
+                view = np.frombuffer(values, dtype=np.float64)
+                indices = [max(0, int(np.ceil(len(view) * q)) - 1) for q in (.5, .9, .99)]
+                view.partition(indices)
+                percentiles[name] = [float(view[i]) for i in indices]
+            else:
+                percentiles[name] = [None] * 3
+        ages = numeric["probe_age"]
+        mean_worker_cpu = statistics.mean(worker_cpu)
         result.append({
             "policy": phase["policy"], "load": phase["load"], "seed": trial.get("seed"),
             "requests": summary["requests"], "failures": summary["failures"],
@@ -108,6 +142,18 @@ def assess(manifest_path, trial_index=0):
             "work_cpu_in_allocations": (
                 total["cpu_us"] / (duration * 1e6 * settings["servers"] * settings["allocation"])
             ),
+            "cpu_util_cv": (statistics.pstdev(worker_cpu) / mean_worker_cpu
+                            if mean_worker_cpu > 0 else None),
+            "service_norm_mean": mean_service / tau if tau is not None else None,
+            "service_norm_p90": percentiles["service"][1] / tau if tau is not None else None,
+            "queue_norm_p99": percentiles["queue"][2] / tau if tau is not None else None,
+            "selected_probe_age_over_tau_mean": (
+                statistics.mean(ages) / tau if ages and tau is not None else None
+            ),
+            "probe_age_observations": len(ages),
+            "antagonist_on_over_tau": settings["antagonist_on_ms"] * 1000 / tau
+            if tau is not None else None,
+            "deadline_over_tau": manifest["deadline_us"] / tau if tau is not None else None,
             "local_observations": observations,
             "selected_local_zero_fraction": total["local_zero"] / observations if observations else None,
             "minimum_tie_fraction": total["tied"] / observations if observations else None,

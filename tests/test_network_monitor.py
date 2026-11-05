@@ -255,6 +255,9 @@ time.sleep(10)
         override = reproduce_scaled.options(["--out", "unused", "--server-cores", "8",
                                              "--workers", "3"])
         self.assertEqual(reproduce_scaled.figure_options(override, "7", Path("unused")).workers, 3)
+        resized = reproduce_scaled.options(["--out", "unused", "--servers", "10"])
+        options = reproduce_scaled.figure_options(resized, "7", Path("unused"))
+        self.assertEqual((options.servers, options.clients, options.workers), (10, 10, 10))
         with self.assertRaises(SystemExit):
             reproduce_scaled.options(["--out", "unused", "--workers", "0"])
         events = []

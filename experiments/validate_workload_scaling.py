@@ -22,6 +22,19 @@ POINTS = [("current", 100), ("current", 50), ("current", 10),
 CONTROL_POLICIES = [p for p in runner.POLICIES if p not in runner.LL_POLICIES] + [
     "least_loaded_cyclic", "least_loaded_random",
 ]
+RELATIONSHIP_TOLERANCES = (
+    ("rho_worker", .2, .03), ("service_norm_mean", .25, .05),
+    ("service_norm_p90", .25, .05), ("queue_norm_p99", .3, .25),
+    ("server_rif_mean", .25, .2), ("client_outstanding_mean", .25, .2),
+    ("cpu_util_cv", .3, .05), ("antagonist_on_fraction", 0., .1),
+    ("lambda_mean_server_response", .25, .2),
+    ("client_outstanding_pr_zero", 0., .1),
+    ("client_outstanding_p90", 0., 1.),
+    ("admission_rif_p90", .25, 1.), ("admission_rif_p99", .3, 1.),
+    ("quota_period_over_tau", .2, .02),
+    ("antagonist_on_over_tau", .1, .01),
+    ("deadline_over_tau", .1, .01),
+)
 
 
 class BudgetExpired(TimeoutError):
@@ -38,6 +51,7 @@ def settings_for(baseline, output, profile, servers, anchor_scale):
         phase_seconds=15, warmup_seconds=5, calibration_seconds=6,
         repeats=1, repeat_seeds=[3101], seed=3101, policies=["random"], loads=[.15],
         time_scale="auto", no_plot=True, routing_diagnostics=True,
+        skip_workload_preflight=True, preflight_only=False,
         network_monitor_seconds=0, q_rif=.75,
         label=f"Workload similarity diagnostic: {profile}, {servers} replicas",
     )
@@ -276,19 +290,7 @@ def similarity_checks(state):
                  and c["servers"] == 100 and c["load"] == load]
             if len(a) != 2 or len(b) != 2:
                 raise RuntimeError("similarity checks require both seeds at every workload point")
-            for metric, relative, absolute in (
-                ("rho_worker", .2, .03), ("service_norm_mean", .25, .05),
-                ("service_norm_p90", .25, .05), ("queue_norm_p99", .3, .25),
-                ("server_rif_mean", .25, .2), ("client_outstanding_mean", .25, .2),
-                ("cpu_util_cv", .3, .05), ("antagonist_on_fraction", 0., .1),
-                ("lambda_mean_server_response", .25, .2),
-                ("client_outstanding_pr_zero", 0., .1),
-                ("client_outstanding_p90", 0., 1.),
-                ("admission_rif_p90", .25, 1.), ("admission_rif_p99", .3, 1.),
-                ("quota_period_over_tau", .2, .02),
-                ("antagonist_on_over_tau", .1, .01),
-                ("deadline_over_tau", .1, .01),
-            ):
+            for metric, relative, absolute in RELATIONSHIP_TOLERANCES:
                 observed = float(np.mean([r[metric] for r in a]))
                 expected = float(np.mean([r[metric] for r in b]))
                 checks.append({"point": f"{profile}-{servers}", "load": load, "metric": metric,

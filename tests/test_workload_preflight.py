@@ -28,6 +28,7 @@ class WorkloadPreflightTests(unittest.TestCase):
             ]
             for row in rows:
                 row["policy"] = "least_loaded_random"
+                row["selected_probe_age_us"] = 10000 if row["status"] == 0 else -1
             with gzip.open(root / "client-0.csv.gz", "wt", newline="") as stream:
                 writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
                 writer.writeheader()
@@ -42,6 +43,7 @@ class WorkloadPreflightTests(unittest.TestCase):
                     "antagonist_on_ms": 2000, "antagonist_off_ms": 8000,
                 },
                 "timing": {"factor": 2}, "deadline_us": 1000000,
+                "calibration": {"calibrated_expected_cpu_us": 25000},
                 "trials": [{
                     "path": str(root), "seed": 201, "warmup_s": .5, "start_us": 0,
                     "server_starts_us": [0], "phases": [{
@@ -63,6 +65,11 @@ class WorkloadPreflightTests(unittest.TestCase):
             self.assertEqual(row["selected_local_zero_fraction"], .5)
             self.assertEqual(row["minimum_tie_fraction"], .5)
             self.assertEqual(row["mean_minimum_ties"], 1.5)
+            self.assertEqual(row["service_norm_mean"], 1.5)
+            self.assertEqual(row["service_norm_p90"], 2)
+            self.assertEqual(row["queue_norm_p99"], 5.5)
+            self.assertEqual(row["selected_probe_age_over_tau_mean"], .1)
+            self.assertEqual(row["probe_age_observations"], 2)
             self.assertIn("not established", report["validation"])
             self.assertEqual(json.loads(path.read_text()), manifest)
             manifest["settings"]["client_processes"] = 2

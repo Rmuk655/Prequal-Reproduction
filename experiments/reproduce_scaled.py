@@ -13,7 +13,8 @@ def figure_options(args, figure, output):
     profile = "load_ramp" if figure == "6" else "selection_rules"
     command = [
         "--config", str(runner.ROOT / f"experiments/configs/{profile}.yaml"),
-        "--servers", str(args.servers), "--clients", str(args.clients),
+        "--servers", str(args.servers),
+        "--clients", str(args.servers if args.clients is None else args.clients),
         "--workers", str(args.workers),
         "--auto-fit", "--slow-servers", "0", "--routing-diagnostics",
         "--time-scale", args.time_scale, "--wrr-report-ms", "0", "--yarp-poll-ms", "0",
@@ -30,6 +31,8 @@ def figure_options(args, figure, output):
         command.extend(["--warmup-seconds", str(args.warmup_seconds)])
     if args.client_exit_grace_seconds is not None:
         command.extend(["--client-exit-grace-seconds", str(args.client_exit_grace_seconds)])
+    if args.skip_workload_preflight:
+        command.append("--skip-workload-preflight")
     if figure == "6":
         command.extend(["--loads", *map(str, runner.SHARED_RAMP_LOADS)])
     return runner.options(command)
@@ -75,10 +78,12 @@ def options(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--servers", type=int, default=100)
-    parser.add_argument("--clients", type=int, default=100)
+    parser.add_argument("--clients", type=int, help="logical clients (default: servers)")
     parser.add_argument("--workers", type=int, default=10,
                         help="workers per backend, independent of packing (default: 10)")
     parser.add_argument("--server-cores", type=int)
+    parser.add_argument("--skip-workload-preflight", action="store_true",
+                        help="explicit unvalidated override of the automatic packing screen")
     parser.add_argument("--seeds", type=int, nargs="+", default=[201, 202, 203])
     parser.add_argument("--time-scale", default="auto")
     parser.add_argument("--phase-seconds", type=float, default=30)

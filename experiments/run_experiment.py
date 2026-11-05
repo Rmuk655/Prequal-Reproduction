@@ -674,6 +674,10 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
 
 
 def run(args, calibration=None):
+    if getattr(args, "preflight_only", False) and (
+        not args.auto_fit or getattr(args, "skip_workload_preflight", False)
+    ):
+        raise ValueError("--preflight-only requires --auto-fit without --skip-workload-preflight")
     numbers = (
         args.allocation, args.burst, args.cost_mean, args.cost_sd, args.phase_seconds,
         args.warmup_seconds, args.calibration_seconds, args.antagonist_on_ms, args.antagonist_off_ms,
@@ -814,6 +818,24 @@ def run(args, calibration=None):
     try:
         requested = copy.deepcopy(args)
         manifest["reference_settings"] = dict(manifest["settings"])
+        if args.auto_fit:
+            if getattr(args, "skip_workload_preflight", False):
+                manifest["packing_preflight"] = {
+                    "status": "skipped", "validation": "unvalidated experimental override",
+                }
+                print("Warning: packing preflight skipped; workload consistency is unvalidated.",
+                      file=sys.stderr, flush=True)
+            else:
+                from experiments import packing_preflight
+                manifest["status"] = "preflighting"
+                write_manifest(manifest_path, manifest)
+                manifest["packing_preflight"] = packing_preflight.run(
+                    requested, output / "packing-preflight"
+                )
+                if getattr(args, "preflight_only", False):
+                    manifest["status"] = "preflight_complete"
+                    write_manifest(manifest_path, manifest)
+                    return manifest
         if calibration is None:
             cost = expected_work_cost(args) * (
                 1 + args.slow_servers / args.servers * (args.slow_multiplier - 1))
@@ -919,6 +941,10 @@ def options(argv=None):
                         help="backends pinned to each core; >1 enforces whole-process cgroup quotas")
     parser.add_argument("--auto-fit", action="store_true",
                         help="fit requested servers after reserving client cores and one other core")
+    parser.add_argument("--preflight-only", action="store_true",
+                        help="run matched packing pilots without starting the full measurement")
+    parser.add_argument("--skip-workload-preflight", action="store_true",
+                        help="explicit unvalidated override of the automatic packing screen")
     parser.add_argument("--allow-shared-cores", action="store_true",
                         help="CI-only unisolated backend/client CPU sharing; not a performance reproduction")
     parser.add_argument("--server-cores", type=int,

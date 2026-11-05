@@ -30,6 +30,34 @@ one when packed, changing service residency and requests in flight even if
 nominal CPU load was preserved. Ten workers is a measured starting model, not
 the paper's published worker count; validate a short pilot before a full run.
 
+Auto-fit now runs a **matched packing screen before the full measurement**.
+It compares the same small fleet (up to ten servers) on dedicated cores and at
+the requested packing factor, keeping workers, CPU work, client processes and
+seeds fixed. Each layout runs Random and Prequal at 70% load for two seeds,
+with six-reference-second phases and two seconds of warmup. Service/queue
+distributions, CPU use, occupancy and Prequal observation age are compared using
+the workload validator's declared tolerances. Missing required diagnostics,
+request failures or out-of-tolerance measurements stop the long run and retain
+both pilot datasets plus `packing-preflight/packing-preflight.json`.
+
+This screens **internal packing consistency**, not paper fidelity, all
+100-server effects, WRR-specific report freshness or statistical equivalence.
+Physical quota periods and metrics cadence remain unscaled. A passing small
+pilot does not guarantee that one client core sustains the full fleet. If the
+pilot is smaller than the packing factor, it underfills the packed core and
+does not validate full-core contention; the report records that fill fraction.
+Hosts need at least three backend cores for the dedicated reference.
+`--skip-workload-preflight` is an explicit experimental override, recorded as
+unvalidated in the manifest; it is not an automatic fallback after rejection.
+The separate full workload-scaling validator uses its own declared checks.
+
+Run only the screen, without starting the full experiment:
+
+```sh
+python -u -m experiments.packing_preflight --servers 100 \
+  --out "$HOME/prequal-results/packing-screen-$(date +%Y%m%d-%H%M%S)"
+```
+
 Client execution has a separate process watchdog: scheduled duration plus one
 request-timeout interval for drain, then an exit grace of
 `max(120 wall seconds, 5% of scheduled duration)`. Override the grace with
