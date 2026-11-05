@@ -748,6 +748,18 @@ Linear lambda=0.10 is the older optimized variant, not the paper's 0.50
 baseline or the archive's separate alpha-normalized 0.6958 diagnostic.
 Charts identify the calibrated parameters explicitly.
 
+### Linear lambda sweep versus the paper's Appendix A
+
+The paper's Appendix A sweeps 13 lambda values (0 to 1 in steps of 0.1, finer
+above 0.7) with a fixed alpha of 75 ms. Our sweep (`LAMBDAS` in
+`experiments/sweep_figure7.py`) has 6 values: 0, 0.1, 0.25, 0.5, 0.75, 1. Both
+include the latency-only (0) and RIF-only (1) endpoints and use the same score,
+(1-lambda)*latency + lambda*alpha*RIF. Our alpha is measured per fleet (median
+latency at RIF=1) instead of fixed at 75 ms, because our fleet has different
+service times. This is therefore a coarser sweep with a calibrated alpha, not a
+replication of the appendix sweep. A full replication would use the paper's 13
+lambda values with alpha fixed at 75 ms.
+
 ### Staged parameter sweep
 
 ```sh
