@@ -70,8 +70,8 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | Extension (Hari) | Not started | See below. |
 | Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
 | Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
-| References section | To do | Required by the course; without it the mark is very low. |
-| System design material (block diagram, pseudocode, flow chart) | To do | Needed for the design rubric row. |
+| References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
+| System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
 | Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
 
 #### Hari: extension
