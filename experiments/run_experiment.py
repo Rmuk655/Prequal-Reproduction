@@ -165,8 +165,9 @@ def resolve_layout(args):
     if args.auto_fit and args.servers_per_core != 1:
         raise ValueError("--auto-fit calculates packing; do not also set --servers-per-core")
     if args.servers is None:
-        args.servers = (len(physical_cores()) - (args.client_cores or 1)) * args.servers_per_core
-        if getattr(args, "allow_shared_cores", False):
+        args.servers = (len(physical_cores()) - (args.client_cores or 1)
+                        - int(args.auto_fit)) * args.servers_per_core
+        if args.auto_fit or getattr(args, "allow_shared_cores", False):
             args.servers = max(3, args.servers)
     if args.servers < 3:
         raise ValueError("need at least three servers and one separate physical core for clients")
@@ -175,30 +176,25 @@ def resolve_layout(args):
     args.client_logical_cpus = None
     if args.auto_fit:
         cores = physical_cores()
-        args.client_logical_cpus = max(1, math.ceil(args.clients / args.clients_per_cpu))
         if args.client_cores is None:
-            count = 0
-            args.client_cores = 0
-            for core in reversed(cores):
-                count += len(core[:2])
-                args.client_cores += 1
-                if count >= args.client_logical_cpus:
-                    break
+            args.client_cores = 1
         reserved = cores[-args.client_cores:]
-        if sum(len(core[:2]) for core in reserved) < args.client_logical_cpus:
-            raise ValueError(f"{args.clients} clients need {args.client_logical_cpus} logical CPUs "
-                             f"at {args.clients_per_cpu} clients/CPU; increase --client-cores")
-        available = len(cores) - args.client_cores - (args.network_monitor_seconds > 0)
+        args.client_logical_cpus = min(
+            max(1, math.ceil(args.clients / args.clients_per_cpu)),
+            sum(len(core[:2]) for core in reserved),
+        )
+        available = len(cores) - args.client_cores - 1
         if available < 1 or (args.server_cores is not None and args.server_cores > available):
             raise ValueError(f"only {max(0, available)} backend physical cores remain after "
-                             "reserving client cores; reduce clients or the backend core budget")
+                             "reserving client cores and one core for other work; "
+                             "reduce reserved cores or the backend core budget")
         if args.server_cores is None:
             args.server_cores = available
         args.servers_per_core = math.ceil(args.servers / args.server_cores)
     elif args.client_cores is None:
         args.client_cores = 1
     if args.workers is None:
-        args.workers = 1 if args.servers_per_core > 1 else args.servers
+        args.workers = 10
     if args.client_processes is None and (args.servers_per_core > 1 or args.auto_fit):
         args.client_processes = min(args.clients, args.client_logical_cpus or args.client_cores)
     if args.allocation is None:
@@ -922,15 +918,15 @@ def options(argv=None):
     parser.add_argument("--servers-per-core", type=int, default=1,
                         help="backends pinned to each core; >1 enforces whole-process cgroup quotas")
     parser.add_argument("--auto-fit", action="store_true",
-                        help="fit requested servers into available cores after sizing client CPUs")
+                        help="fit requested servers after reserving client cores and one other core")
     parser.add_argument("--allow-shared-cores", action="store_true",
                         help="CI-only unisolated backend/client CPU sharing; not a performance reproduction")
     parser.add_argument("--server-cores", type=int,
                         help="backend physical-core budget for --auto-fit (default: all remaining)")
     parser.add_argument("--clients-per-cpu", type=int, default=50,
-                        help="logical clients per reserved logical CPU in --auto-fit (default: 50)")
+                        help="target clients per logical CPU, within reserved client cores (default: 50)")
     parser.add_argument("--client-cores", type=int,
-                        help="physical cores reserved for clients (default: auto-fit demand, else 1)")
+                        help="physical cores reserved for clients (default: 1)")
     parser.add_argument("--clients", type=automatic_count,
                         help="logical client count or auto (default: servers)")
     parser.add_argument("--client-processes", type=int,
@@ -942,7 +938,7 @@ def options(argv=None):
     parser.add_argument("--network-monitor-window", choices=("middle", "post-warmup"), default="middle",
                         help="capture placement; middle preserves the normal diagnostic window")
     parser.add_argument("--workers", type=automatic_count,
-                        help="workers per backend or auto (default: servers; share one core)")
+                        help="workers per backend or auto (default: 10, independent of packing)")
     parser.add_argument("--slow-servers", type=int, default=0)
     parser.add_argument("--slow-multiplier", type=int, default=2)
     parser.add_argument("--retain-latency", action="store_true")

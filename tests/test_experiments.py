@@ -169,7 +169,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         args = runner.options(["--out", "unused", "--servers-per-core", "10",
                                "--client-cores", "2"])
         self.assertEqual((args.servers, args.clients, args.workers, args.client_processes),
-                         (90, 90, 1, 2))
+                         (90, 90, 10, 2))
         self.assertEqual((args.allocation, args.burst), (.025, .1))
         topology = runner.experiment_placement(args)
         self.assertEqual(topology["server_cpus"], [2 * core for core in range(9) for _ in range(10)])
@@ -184,7 +184,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         self.assertEqual((args.servers_per_core, args.client_cores, args.client_logical_cpus),
                          (20, 1, 2))
         self.assertEqual((args.allocation, args.burst), (.0125, .05))
-        self.assertEqual((args.workers, args.client_processes), (1, 2))
+        self.assertEqual((args.workers, args.client_processes), (10, 2))
         topology = runner.experiment_placement(args)
         self.assertEqual(topology["server_cpus"],
                          [2 * core for core in range(5) for _ in range(20)])
@@ -193,20 +193,19 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
         args = runner.options(["--out", "unused", "--servers", "100", "--clients", "151",
                                "--auto-fit"])
         self.assertEqual((args.client_cores, args.client_logical_cpus, args.server_cores,
-                          args.servers_per_core), (2, 4, 9, 12))
-        self.assertEqual(len(runner.experiment_placement(args)["client_cpus"]), 4)
+                          args.servers_per_core), (1, 2, 9, 12))
+        self.assertEqual(len(runner.experiment_placement(args)["client_cpus"]), 2)
         self.assertEqual(len(set(runner.experiment_placement(args)["server_cpus"])), 9)
 
-    def test_auto_fit_checks_client_demand_without_counting_smt_as_backend_cores(self):
+    def test_auto_fit_keeps_client_core_budget_without_counting_smt_as_backend_cores(self):
         with patch.object(runner, "physical_cores", return_value=[[i] for i in range(6)]):
             args = runner.options(["--out", "unused", "--servers", "100", "--auto-fit"])
             self.assertEqual((args.client_cores, args.server_cores, args.servers_per_core),
-                             (2, 4, 25))
-            self.assertEqual(runner.experiment_placement(args)["client_cpus"], [4, 5])
+                             (1, 4, 25))
+            self.assertEqual(runner.experiment_placement(args)["client_cpus"], [5])
         for extra, message in (
             (["--server-cores", "11"], "backend physical cores"),
-            (["--client-cores", "1", "--clients", "101"], "clients need"),
-            (["--clients", "1100"], "backend physical cores"),
+            (["--client-cores", "10"], "backend physical cores"),
             (["--servers-per-core", "10"], "do not also set"),
             (["--clients-per-cpu", "0"], "clients-per-cpu"),
         ):
@@ -214,6 +213,35 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
                 runner.options(["--out", "unused", "--servers", "100", "--auto-fit", *extra])
         with self.assertRaisesRegex(ValueError, "requires --auto-fit"):
             runner.options(["--out", "unused", "--server-cores", "5"])
+
+    def test_auto_fit_packs_user_server_count_and_reserves_client_and_other_cores(self):
+        for threads in (1, 2):
+            cores = [[threads * i + j for j in range(threads)] for i in range(9)]
+            with patch.object(runner, "physical_cores", return_value=cores):
+                for servers in (10, 100):
+                    args = runner.options(["--out", "unused", "--servers", str(servers),
+                                           "--auto-fit"])
+                    self.assertEqual((args.servers, args.clients, args.workers),
+                                     (servers, servers, 10))
+                    self.assertEqual((args.client_cores, args.server_cores), (1, 7))
+                    self.assertEqual(args.servers_per_core, math.ceil(servers / 7))
+                    topology = runner.experiment_placement(args)
+                    self.assertEqual(len(topology["server_cpus"]), servers)
+                    used = set(topology["server_cpus"]) | set(topology["client_cpus"])
+                    self.assertFalse(used & set(cores[7]))
+                    self.assertEqual(topology["client_cpus"], cores[8][:args.client_logical_cpus])
+                self.assertEqual(topology["server_cpus"],
+                                 [cores[i // 15][0] for i in range(100)])
+                monitored = runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
+                                            "--network-monitor-seconds", "1"])
+                self.assertEqual(monitored.server_cores, 7)
+                explicit = runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
+                                           "--workers", "3", "--client-cores", "2"])
+                self.assertEqual((explicit.workers, explicit.client_cores, explicit.server_cores),
+                                 (3, 2, 6))
+                with self.assertRaisesRegex(ValueError, "backend physical cores"):
+                    runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
+                                    "--server-cores", "8"])
 
     def test_uneven_packing_rounds_quota_down_to_systemd_percentage_precision(self):
         args = runner.options(["--out", "unused", "--servers", "100", "--auto-fit",
@@ -432,7 +460,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             path = Path(directory) / "profile.yaml"
             path.write_text("figure: '7'\nservers: 9\n")
             args = runner.options(["--config", str(path), "--out", "unused"])
-        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 9, 4))
+        self.assertEqual((args.servers, args.clients, args.workers, args.pool_size), (9, 9, 10, 4))
 
     def test_paper_pool_is_sixteen_for_a_hundred_servers_in_every_regular_profile(self):
         for config in ("load_ramp", "selection_rules", "selection_rules_calibrated"):

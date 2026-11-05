@@ -96,7 +96,7 @@ class SweepTests(unittest.TestCase):
             self.assertEqual(record["status"], "complete")
             self.assertEqual(record["probes_sent"], 14)
 
-    def test_auto_fit_sweep_reserves_for_largest_client_context_and_freezes_layout(self):
+    def test_auto_fit_sweep_freezes_client_core_budget_across_contexts(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "sweep"
             with patch.object(sweep.runner, "check_cpu_quota"):
@@ -105,7 +105,7 @@ class SweepTests(unittest.TestCase):
                 self.assertEqual(driver.base["pool_size"], 16)
                 self.assertEqual((settings["clients"], settings["client_logical_cpus"],
                                   settings["client_processes"], settings["client_cores"]),
-                                 (100, 8, 8, 4))
+                                 (100, 2, 2, 1))
                 self.assertEqual((settings["servers_per_core"], settings["burst"]), (20, .05))
                 resumed = sweep.Sweep(output, 1, resume=True)
                 self.assertEqual(resumed.state["config_settings"], settings)

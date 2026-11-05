@@ -23,8 +23,8 @@ The legacy `least_loaded` and forward `least_loaded_cyclic` remain explicit
 choices; a full Figure 7 comparison can use any one of these LL modes. Multiple
 LL modes in a diagnostic comparison require `--no-plot`.
 
-The Figure 6/7 profiles now use **ten workers per backend, independent of
-packing**. `reproduce_scaled --workers N` overrides this explicitly. Previously,
+The runner and Figure 6/7 profiles use **ten workers per backend, independent of
+server count or packing**. `--workers N` overrides this explicitly. Previously,
 automatic worker sizing switched from multiple workers on dedicated cores to
 one when packed, changing service residency and requests in flight even if
 nominal CPU load was preserved. Ten workers is a measured starting model, not
@@ -180,8 +180,8 @@ does not isolate a core from other users or activity on its SMT sibling.
 Change only `servers` in the YAML, or pass `--servers N`, to resize regular runs.
 With `clients: auto`, the client count equals N. Figure 6/7 profiles keep ten
 workers per backend; they share the assigned backend core and do not reserve
-additional cores. Explicit `--workers auto` retains legacy sizing (N workers on
-dedicated cores, one when packed). The automatic pool
+additional cores. `--workers auto` also resolves to ten; automatic CPU placement
+does not change worker count. The automatic pool
 targets `max(4, floor(.16*N))`: the paper's **16 retained entries per client
 at N=100**, with a four-entry target floor for small fleets such as N=10.
 It is capped below N and reduced when necessary to keep
@@ -224,12 +224,20 @@ Historical results below retain their original ten-server layouts.
 
 ### Shared cores with hard backend CPU quotas
 
-Use **`--auto-fit`** to automatically pack a requested fleet after reserving
-client CPUs. It is opt-in: the dedicated-core default is unchanged.
-`--clients-per-cpu 50` reserves one logical CPU per 50 logical clients, rounded
-up, and keeps those CPUs' entire physical cores separate from backends.
+Use **`--auto-fit --servers N`** to automatically pack the user-selected fleet.
+It reserves **one physical core for clients and one for other work**, even
+without network capture. `--client-cores C` explicitly changes the client
+reservation. It is opt-in: dedicated CPU placement is unchanged.
+`--clients-per-cpu 50` targets one generator CPU per 50 logical clients, rounded
+up, but uses only the logical CPUs within the reserved client cores. Larger
+client fleets do not silently take additional backend cores; they share the
+client budget. Check dispatch delays or increase `--client-cores` if that budget
+cannot sustain the offered load.
 `--server-cores B` optionally limits the backend physical-core budget;
-otherwise all remaining cores are available. The runner computes
+otherwise all cores remaining after both reservations are available. With nine
+physical cores and 100 servers, this gives seven backend cores, at most fifteen
+servers per core (six groups of fifteen and one of ten), and ten workers per
+server. The runner computes
 `K=ceil(servers/B)` and caps every backend at `1/K` CPU, rounded **down** to
 0.01 percentage-point precision for systemd. Thus 100 servers on eight cores
 use up to 13/core, each capped at 7.69%, never rounded above the target.
@@ -255,9 +263,10 @@ MPLBACKEND=Agg python -m experiments.run_experiment \
 
 The Figure 7 parameter sweep reserves client CPUs for its **largest** context
 (four times the starting clients), so all contexts retain identical backend
-packing, quotas and pinning. For example, 100 starting clients require eight
-logical client CPUs in that sweep. The antagonist-shape sweep does not vary
-client count and reserves only its starting demand.
+packing, quotas and pinning. Generator CPU sizing stays within the declared
+client-core budget even for the largest context. To provide eight logical
+client CPUs on a two-way-SMT host, explicitly reserve `--client-cores 4`.
+The antagonist-shape sweep does not vary client count.
 
 **Neither mode provides exclusive cores.** Quotas throttle these backends when
 their CPU-time budgets are exhausted, but do not prevent unrelated Linux
@@ -497,8 +506,8 @@ The three Figure 6/7 YAML profiles use `allocation: auto` and `burst: auto`:
 these resolve to one quarter of the rounded quota and the rounded quota
 respectively (`.25/K` and `1/K` when exactly representable). Numeric overrides are
 absolute CPU units and must fit the quota; they are not divided again.
-Bare-CLI automatic sizing uses one worker per packed backend; Figure 6/7 profiles
-override this with ten. Shared-core layouts use up to C client OS processes
+Worker defaults remain ten per backend in dedicated and packed layouts.
+Auto-fit uses the reserved client logical CPUs for generator processes
 hosting N independent logical clients. This avoids launching N workers and N
 client processes per backend merely because the fleet is large. Explicit
 worker/client-process counts remain supported. Clients may use up to two SMT
@@ -626,7 +635,8 @@ before time scaling; not the paper's 26.4 s / 5.6 s).
 For each 70% phase only, a helper samples up to 30 **actual** seconds or
 100,000 payload-bearing packets at a seeded-random position inside the middle
 half of the post-warmup measurement. It runs at low priority on a spare
-physical core; auto-fit reserves that core. Monitoring has nonzero overhead,
+physical core; auto-fit uses its other-work reservation rather than reserving
+another core. Monitoring has nonzero overhead,
 so manifests label this a diagnostic, shared-core, time-scaled adaptation.
 No capture is scheduled at 90% or other loads. The packet cap can end a
 sample early; capture metadata records actual times and kernel drop counts.

@@ -43,10 +43,10 @@ class WorkloadScalingTests(unittest.TestCase):
             self.assertEqual(effective.probe_max_age_ms, 14000)
 
     def test_similarity_points_preserve_declared_worker_count_when_packing_changes(self):
-        self.baseline["reference_settings"]["workers"] = 10
+        self.baseline["reference_settings"]["workers"] = 3
         for servers in (10, 50, 100):
             args = validation.settings_for(self.baseline, Path("unused"), "current", servers, 14)
-            self.assertEqual(args.workers, 10)
+            self.assertEqual(args.workers, 3)
 
     def test_current_profile_does_not_change_work_cost_or_historical_probe_budgets(self):
         args = validation.settings_for(self.baseline, Path("unused"), "current", 10, 14.)
