@@ -1,0 +1,31 @@
+from pptx import Presentation
+from pptx.util import Inches, Pt
+P=Presentation(); P.slide_width=Inches(13.33); P.slide_height=Inches(7.5)
+def slide(title, bullets=None, img=None, notes=""):
+    s=P.slides.add_slide(P.slide_layouts[5]); s.shapes.title.text=title
+    s.shapes.title.text_frame.paragraphs[0].font.size=Pt(32)
+    if bullets:
+        w = Inches(6.2) if img else Inches(12.3)
+        tb=s.shapes.add_textbox(Inches(0.5),Inches(1.5),w,Inches(5.6)); tf=tb.text_frame; tf.word_wrap=True
+        for i,b in enumerate(bullets):
+            p=tf.paragraphs[0] if i==0 else tf.add_paragraph(); p.text="• "+b; p.font.size=Pt(20); p.space_after=Pt(8)
+    if img:
+        x,y,bw,bh=(Inches(6.9),Inches(1.5),Inches(6.0),Inches(5.6)) if bullets else (Inches(0.5),Inches(1.4),Inches(12.3),Inches(5.8))
+        pic=s.shapes.add_picture(img,x,y); k=min(bw/pic.width,bh/pic.height)
+        pic.width=int(pic.width*k); pic.height=int(pic.height*k); pic.left=x+(bw-pic.width)//2; pic.top=y
+    s.notes_slide.notes_text_frame.text=notes
+slide("Prequal: reproduction and study of an NSDI'24 load balancer",
+ ["CS3530 Computer Networks project","Paper: Wydrowski, Kleinberg, Rumble, Archer, 'Load is not what you should balance: Introducing Prequal', NSDI 2024","Own C++ implementation of the load balancer, backends, antagonist and metrics","Team: Krishnan R, Hari, and teammates"])
+slide("Motivation and problem",
+ ["Tail latency in replicated services depends on how requests are spread over servers","Classic policies (round robin, WRR, least loaded, power of two choices) use stale or local load signals","Prequal's idea: use requests-in-flight (RIF) and latency from asynchronous probes","Goal: rebuild the system, reproduce Figures 6 and 7, and test where it holds or breaks"])
+slide("System architecture",img="figures/design/block.png",notes="Work RPCs go only to the chosen server. Probes use separate persistent connections and never block the query path.")
+slide("Asynchronous probing",["r_probe = 3 probes per query on average (fractional accumulator)","Targets: random servers without replacement","Idle probing every 100 ms when no queries","Probe timeout 50 ms: only that probe is dropped","Persistent connections, retry with backoff"],img="figures/design/probing.png")
+slide("Probe pool and HCL selection",["Pool of at most 16 probes; expire after 1 s; reuse budget; alternate oldest / worst removal","Threshold T = q_rif (0.84) quantile of recent RIF history","Cold = RIF at most T: pick lowest latency","All hot: pick lowest RIF","Fewer than 2 probes: random server"],img="figures/design/hcl.png")
+slide("What we built",["Backend with duty-cycled CPU, antagonist thread and RIF/latency tracker","Load balancer with 9 policies: Prequal, WRR, least loaded, LL-Po2C, YARP-Po2C, Linear, C3, random, round robin","Workload generator, metrics, calibration and experiment runner","Unit and integration tests; packet-capture network analysis"])
+slide("Result: Figure 6, load ramp",["WRR and Prequal over nine load levels (N=100 shared cores, plus small fleets N=9 and N=10)","Panels: latency, errors per second, backend CPU distribution"],img="figures/fig6-load-ramp-n100-reproduction.png")
+slide("Result: Figure 7, selection rules",["All policies at 70% and 90% load","p90 and p99 latency per policy","Repeated at N=100, N=9 and N=10"],img="figures/fig7-selection-rules-n100-reproduction.png")
+slide("Sensitivity and network analysis",["Pool size, probe rate, Q_RIF and max probe age swept on the IITH AI server","Packet-capture analysis of probe and work traffic (figures/network-analysis/)","All queue runs finished with exit code 0"])
+slide("Live demo",["15 s smoke run: 4 backends, antagonist, clients","2 min Prequal run at N=9, then WRR for comparison","Read p99 and errors from summary.csv","Commands: docs/demo-and-extensions.md"])
+slide("Extensions and deployment",["Network realism: delay, loss, bandwidth limits with tc netem, compared with localhost","Error aversion: avoid fast-failing backends that look idle (sinkholing)","Docker deployment of load balancer and backends"],notes="Report only the parts that are finished at presentation time.")
+slide("References",["B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, Load is not what you should balance: Introducing Prequal, NSDI 2024","M. Mitzenmacher, The Power of Two Choices in Randomized Load Balancing, IEEE TPDS 2001","L. Suresh, M. Canini, S. Schmid, A. Feldmann, C3: Cutting Tail Latency in Cloud Data Stores via Adaptive Replica Selection, NSDI 2015"])
+P.save("docs/slides/prequal-presentation.pptx")
