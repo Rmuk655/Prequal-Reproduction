@@ -4,30 +4,9 @@ Design of the Prequal reproduction: block diagram, pseudocode and flow charts fo
 
 ## 1. Block diagram
 
-```mermaid
-flowchart LR
-  subgraph Client["Client process (workload generator)"]
-    ARR[Arrival generator] --> R[Router: route / on_send / on_complete]
-    R --> POL[Selection policy<br/>Prequal, WRR, LL, LL-Po2C, YARP-Po2C, Linear, C3, random, RR]
-    POL --> POOL[(Probe pool<br/>max 16 probes)]
-    R -->|on_query| PM[ProbeManager<br/>background worker threads]
-    PM -->|fold replies| POOL
-    R --> CNT[Client-local outstanding counts]
-  end
-  subgraph Backends["Backend servers 1..N"]
-    S1[RPC reception] --> W[Work threads<br/>duty-cycled CPU]
-    S1 --> PH[Probe handler thread]
-    PH --> T[RIF + latency tracker<br/>RIF++ on admit, RIF-- on completion]
-    W --> T
-    A[Antagonist thread<br/>varies available CPU]
-    A --> W
-  end
-  R -->|WORK RPC to the chosen server| S1
-  PM -->|PROBE RPC to sampled servers| PH
-  PH -->|RIF + estimated latency| PM
-  MET[Metrics: client CSVs, backend samples, pcap] -.-> Client
-  MET -.-> Backends
-```
+![diagram](../figures/design/block.png)
+
+Source: `docs/diagrams/block.dot` (Graphviz; regenerate with `dot -Tpng -Gdpi=150`).
 
 Work requests go only to the server chosen by the policy. Probes travel on separate persistent connections and never block the query path.
 
@@ -58,18 +37,9 @@ worker loop (per thread, owns a subset of servers):
         probe one random server; last_idle = now
 ```
 
-```mermaid
-flowchart TD
-  Q[Query arrives] --> OQ[on_query: add r_probe to accumulator]
-  OQ --> K[k = floor of accumulator]
-  K --> SM[Sample k servers without replacement]
-  SM --> ENQ[Queue probes to worker threads]
-  ENQ --> SEND[Worker sends PROBE_REQ]
-  SEND --> RESP{Reply within probe_timeout?}
-  RESP -->|yes| ADD[pool.add server, RIF, latency, time]
-  RESP -->|no| FAIL[Count probe failed, keep connection]
-  IDLE[No query for idle interval] --> ONE[Probe one random server] --> SEND
-```
+![diagram](../figures/design/probing.png)
+
+Source: `docs/diagrams/probing.dot` (Graphviz; regenerate with `dot -Tpng -Gdpi=150`).
 
 ## 3. Probe pool
 
@@ -111,27 +81,17 @@ select(now, eligible):
     C = probes passing eligible()
     if |C| < min_select_size (2): return none       // caller picks a random server
     T = quantile(q_rif, rif of raw response history)
-    cold = { p in C : p.rif <= T }                  // if q_rif >= 1 nothing is hot
+    cold = { p in C : p.rif <= T }                  // hot means rif > T (strict); q_rif >= 1: nothing is hot; q_rif <= 0: all hot
+    // special case: if every probe has a stale, zero latency, rank by RIF only (threshold 0)
     if cold is not empty:
         return argmin over cold of (p.latency, then p.rif, then newest)
     else:                                           // all servers hot
         return argmin over C of (p.rif, then p.latency, then newest)
 ```
 
-```mermaid
-flowchart TD
-  S[select called] --> E[Drop expired probes, apply health filter]
-  E --> N{At least 2 usable probes?}
-  N -->|no| RND[Return none: caller picks a random server]
-  N -->|yes| TH[Threshold T = q_rif quantile of recent RIF history]
-  TH --> CO{Any probe with RIF at most T?}
-  CO -->|yes| COLD[Choose lowest latency among cold probes]
-  CO -->|no| HOT[Choose lowest RIF among all probes]
-  COLD --> OUT[Chosen server]
-  HOT --> OUT
-  OUT --> SEND[on_send: RIF plus 1 for that server, use count plus 1]
-  SEND --> RM[remove_per_query]
-```
+![diagram](../figures/design/hcl.png)
+
+Source: `docs/diagrams/hcl.dot` (Graphviz; regenerate with `dot -Tpng -Gdpi=150`).
 
 ## 5. End-to-end request path
 

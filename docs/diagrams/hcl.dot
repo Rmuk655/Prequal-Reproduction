@@ -1,0 +1,7 @@
+digraph G { rankdir=TB; node [shape=box, style="rounded,filled", fillcolor="#eef4ff", fontname=Helvetica]; edge [fontname=Helvetica, fontsize=10];
+S [label="select() called"]; E [label="Drop expired probes,\napply health filter"];
+N [label="At least 2 usable probes?", shape=diamond, fillcolor="#fff3c4"]; RND [label="Return none:\ncaller picks a random server", fillcolor="#fde2e2"];
+TH [label="Threshold T = q_rif quantile\nof recent RIF history"]; CO [label="Any probe with RIF <= T (cold)?", shape=diamond, fillcolor="#fff3c4"];
+COLD [label="Choose lowest latency\namong cold probes", fillcolor="#e3f6e3"]; HOT [label="All hot: choose\nlowest RIF", fillcolor="#e3f6e3"];
+OUT [label="Chosen server"]; SEND [label="on_send: RIF+1 for that server,\nuse count+1"]; RM [label="remove_per_query\n(alternate oldest / HCL-worst)"];
+S->E->N; N->RND [label="no"]; N->TH [label="yes"]; TH->CO; CO->COLD [label="yes"]; CO->HOT [label="no"]; COLD->OUT; HOT->OUT; OUT->SEND->RM; }

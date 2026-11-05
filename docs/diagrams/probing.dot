@@ -1,0 +1,7 @@
+digraph G { rankdir=TB; node [shape=box, style="rounded,filled", fillcolor="#eef4ff", fontname=Helvetica]; edge [fontname=Helvetica, fontsize=10];
+Q [label="Query arrives"]; OQ [label="on_query: add r_probe\nto accumulator"]; K [label="k = floor(accumulator)"];
+SM [label="Sample k servers\nwithout replacement"]; ENQ [label="Queue probes to worker threads"]; SEND [label="Worker sends PROBE_REQ"];
+RESP [label="Reply within\nprobe_timeout (50 ms)?", shape=diamond, fillcolor="#fff3c4"];
+ADD [label="pool.add(server, RIF, latency, time)", fillcolor="#e3f6e3"]; FAIL [label="Count probe failed;\nkeep connection", fillcolor="#fde2e2"];
+IDLE [label="No query for idle interval\n(100 ms)", fillcolor="#e0e0e0"]; ONE [label="Probe one random server"];
+Q->OQ->K->SM->ENQ->SEND->RESP; RESP->ADD [label="yes"]; RESP->FAIL [label="no"]; IDLE->ONE->SEND; }
