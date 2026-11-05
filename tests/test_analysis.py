@@ -93,7 +93,7 @@ class AnalysisTests(unittest.TestCase):
                                       reference_time=True)
                 figure = plt.gcf()
         ax = figure.axes[0]
-        self.assertEqual(ax.get_xlim(), (0, 44))
+        self.assertEqual(ax.get_xlim(), (0, 100))
         self.assertIn("reference time", figure.axes[-1].get_xlabel())
         self.assertEqual({text.get_text() for text in ax.texts}, {"10", "40"})
         self.assertAlmostEqual(ax.patches[0].get_width(), 40)
@@ -136,11 +136,40 @@ class AnalysisTests(unittest.TestCase):
                 analysis.plot_figure7(rows, Path(directory))
                 figure = plt.gcf()
         for ax in figure.axes:
-            self.assertAlmostEqual(ax.get_xlim()[1], 550)
+            self.assertAlmostEqual(ax.get_xlim()[1], 1000)
             self.assertIn("6000>", [text.get_text() for text in ax.texts])
             self.assertIn("500", [text.get_text() for text in ax.texts])
-            self.assertEqual(ax.patches[0].get_width(), 550)
+            self.assertEqual(ax.patches[0].get_width(), 1000)
         plt.close(figure)
+
+    def test_focus_axis_adapts_to_focused_seed_tails_and_display_units(self):
+        import matplotlib.pyplot as plt
+        for reference_time, tail_ms, expected in (
+            (True, 655, 2000), (True, 120, 500), (True, 1800, 5000),
+            (False, 655, 5000),
+        ):
+            with self.subTest(reference_time=reference_time, tail_ms=tail_ms):
+                rows = [{
+                    "policy": policy, "load": load,
+                    "p90_us": 50000,
+                    "p99_us": (100_000_000 if policy in {"random", "round_robin", "wrr"}
+                               else tail_ms * 2000 if policy == "least_loaded_random" and seed == 1
+                               else tail_ms * 1000),
+                    "p90_timeout": False, "p90_censored": False,
+                    "p99_timeout": False, "p99_censored": False,
+                } for load in (.7, .9)
+                  for policy in (*analysis.POLICIES, "least_loaded_random")
+                  for seed in (0, 1)]
+                with tempfile.TemporaryDirectory() as directory:
+                    with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
+                        analysis.plot_figure7(rows, Path(directory), display_scale=2,
+                                              reference_time=reference_time)
+                        figure = plt.gcf()
+                for ax in figure.axes:
+                    self.assertEqual(ax.get_xlim()[1], expected)
+                    self.assertIn(">", "".join(text.get_text() for text in ax.texts))
+                    self.assertLess(max(ax.lines[-1].get_xdata()), expected)
+                plt.close(figure)
 
     def test_figure7_replots_from_manifest_and_csv_without_raw_files(self):
         rows = [{
@@ -191,7 +220,7 @@ class AnalysisTests(unittest.TestCase):
                 figure = plt.gcf()
         self.assertEqual(len(figure.axes), 2)
         for ax in figure.axes:
-            self.assertEqual(ax.get_xlim(), (0, 44))
+            self.assertEqual(ax.get_xlim(), (0, 100))
             self.assertEqual(list(ax.lines[0].get_xdata()), [20, 40])
             names = [tick.get_text() for tick in ax.get_yticklabels()]
             self.assertIn("LL-random", names)

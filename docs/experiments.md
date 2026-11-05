@@ -8,7 +8,10 @@ The antagonist is an embedded CPU-availability controller, not an executable.
 ## Build and run
 
 Figure 7 defaults to two load panels, reference-time latency, and a focused
-axis covering non-Random/RR/WRR percentiles and seed ranges with 10% headroom.
+axis based on non-Random/RR/WRR percentiles and seed ranges. It rounds twice
+their largest displayed percentile up to a 1/2/5-based limit (for example,
+a 655 ms focused tail selects a 2000 ms axis). The limit adapts to each run;
+it is not fixed at two seconds. Full-range `auto` instead uses 10% headroom.
 This keeps C3, Prequal, Linear, YARP-Po2C and LL variants visible even when the
 three simple baselines have much larger tails. Dark/light bars are mean per-seed p90/p99; black lines span
 the minimum and maximum per-seed p99, not a confidence interval. Finite values

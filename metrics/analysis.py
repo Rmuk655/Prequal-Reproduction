@@ -503,7 +503,14 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
                   for name in ("p90_us", "p99_us")]
         if not values or any(not math.isfinite(v) or v < 0 for v in values):
             raise ValueError("Figure 7 needs finite nonnegative latency percentiles")
-        limit = max(1., max(values) * 1.1)
+        if display_limit_ms == "focus":
+            # Leave comparison room without letting simple baseline tails set the zoom.
+            target = max(1., max(values) * 2)
+            magnitude = 10 ** math.floor(math.log10(target))
+            limit = next(step * magnitude for step in (1, 2, 5, 10)
+                         if step * magnitude >= target)
+        else:
+            limit = max(1., max(values) * 1.1)
     else:
         limit = display_limit_ms
     fig, axes = plt.subplots(2, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
