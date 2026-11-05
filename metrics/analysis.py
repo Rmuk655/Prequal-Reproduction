@@ -282,6 +282,11 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
     return result
 
 
+def packing_validation_note(manifest):
+    return ("Scaling UNVALIDATED: packing preflight explicitly skipped"
+            if manifest.get("packing_preflight", {}).get("status") == "skipped" else "")
+
+
 def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
                  combine_seeds=False, latency_window_s=1, reference_time=False,
                  cpu_window_s=None, minimum_load=0, latency_points=None, cpu_points=None):
@@ -425,6 +430,9 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
         title += f'\nTime-scaled variant: {manifest["timing"]["factor"]:.3g}x; {units}'
     title += (f'\nLatency windows: {latency_window_s / factor:g} displayed s; '
               f'CPU windows: {window_s / factor:g} displayed s')
+    validation_note = packing_validation_note(manifest)
+    if validation_note:
+        title += "\n" + validation_note
     fig.suptitle(title, fontsize=10)
     clock = "Reference time" if reference_time else "Wall-clock time"
     fig.text(.51, .02, f'{clock} since start of {phases[0]["load"]:.0%} step (mm:ss)',
@@ -584,8 +592,11 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
         rows = summary_rows(bundle_path.parent / "summary.csv")
         if not certified_summary(bundle, rows):
             raise ValueError("Figure 7 summary does not match the manifest trials")
+        settings = {**bundle["settings"], "label": "\n".join(filter(None, (
+            bundle["settings"].get("label", ""), packing_validation_note(bundle),
+        )))}
         bundle = {"version": 1, "figure": "7", "summary": rows,
-                  "settings": bundle["settings"], "timing": bundle.get("timing", {})}
+                  "settings": settings, "timing": bundle.get("timing", {})}
     if bundle.get("figure") != "7":
         if figure7_max_ms != "saved":
             raise ValueError("--figure7-max-ms applies only to Figure 7 summaries")
@@ -657,7 +668,9 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
     else:
         reference_time = True if reference_time is None else reference_time
         factor = manifest.get("timing", {}).get("factor", 1)
-        label = manifest["settings"].get("label", "")
+        label = "\n".join(filter(None, (
+            manifest["settings"].get("label", ""), packing_validation_note(manifest),
+        )))
         if "timing" in manifest:
             units = "reference-time latency" if reference_time else "actual wall-clock latency"
             label = (label + f"\nTime-scaled variant: {factor:.3g}x; {units}").strip()

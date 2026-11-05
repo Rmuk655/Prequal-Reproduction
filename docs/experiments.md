@@ -74,6 +74,7 @@ does not validate full-core contention; the report records that fill fraction.
 Hosts need at least three backend cores for the dedicated reference.
 `--skip-workload-preflight` is an explicit experimental override, recorded as
 unvalidated in the manifest; it is not an automatic fallback after rejection.
+Figure 6/7 charts from such overrides also display a scaling-unvalidated warning.
 On rejection, the error and saved report suggest the maximum **dedicated**
 fleet within the resolved backend-core budget and retry arguments. For example,
 eleven available physical cores with one client core and one other-work core

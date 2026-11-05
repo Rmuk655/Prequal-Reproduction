@@ -181,7 +181,7 @@ class AnalysisTests(unittest.TestCase):
             root = Path(directory)
             manifest = {
                 "figure": "7", "status": "complete", "settings": {},
-                "timing": {"factor": 1.1},
+                "timing": {"factor": 1.1}, "packing_preflight": {"status": "skipped"},
                 "trials": [{"repeat": 0, "path": str(root / "absent-raw"),
                             "phases": [{"policy": row["policy"], "load": row["load"]}]}
                            for row in rows],
@@ -198,6 +198,7 @@ class AnalysisTests(unittest.TestCase):
             self.assertEqual(saved["options"]["display_scale"], 1.1)
             self.assertIsNone(saved["options"]["display_limit_ms"])
             self.assertEqual(saved["summary"][0]["p99_us"], 3400000)
+            self.assertIn("Scaling UNVALIDATED", saved["options"]["label"])
 
     def test_figure7_defaults_show_tie_controls_and_seed_ranges(self):
         import matplotlib.pyplot as plt
@@ -500,7 +501,7 @@ class AnalysisTests(unittest.TestCase):
         ]}
         manifest = {"trials": [trial], "deadline_us": 40000000, "timing": {"factor": 8},
                     "settings": {"allocation": .019225, "servers_per_core": 13},
-                    "backend_cpu_quota": .0769}
+                    "backend_cpu_quota": .0769, "packing_preflight": {"status": "skipped"}}
         records = [{"scheduled_us": "1000000", "latency_us": "1000", "status": "0"}]
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(analysis, "iter_requests", return_value=records), \
@@ -515,6 +516,7 @@ class AnalysisTests(unittest.TestCase):
         self.assertIn("1 s", figure.axes[3].get_ylabel())
         self.assertEqual(figure.axes[0].get_ylim()[1], 44000000)
         self.assertIn("8x", figure._suptitle.get_text())
+        self.assertIn("Scaling UNVALIDATED", figure._suptitle.get_text())
         plt.close(figure)
 
     def test_combined_reference_plot_scales_time_latency_and_error_rate(self):
