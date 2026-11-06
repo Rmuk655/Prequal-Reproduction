@@ -529,7 +529,7 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
     only_timeouts = all("timeouts" in row and "failures" in row
                         and float(row["timeouts"]) == row["failures"] for row in summary)
     fig, axes = plt.subplots(2, 1, figsize=(11, 11), sharex=True)
-    fig.subplots_adjust(left=.14, right=.98, top=.94, bottom=.17, hspace=.16)
+    fig.subplots_adjust(left=.14, right=.98, top=.90, bottom=.17, hspace=.16)
     for ax, load in zip(axes, (.7, .9)):
         policy_labels = []
         for i, (policy, policy_label, color) in enumerate(styles):
@@ -539,7 +539,8 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
             name = policy_label
             if all("failures" in row for row in rows):
                 failures = int(sum(row["failures"] for row in rows))
-                name += f"\n{failures} {'timeouts' if only_timeouts else 'failures'}"
+                if failures > 0:
+                    name += f"\n{failures} {'timeouts' if only_timeouts else 'failures'}"
             policy_labels.append(name)
             # Show each repeat's quantile, not a pooled distribution hiding variability.
             p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1000 / divisor
@@ -550,7 +551,9 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
             ax.barh(y, min(p90, limit), color=color, height=1, zorder=3)
             tails = [r["p99_us"] / 1000 / divisor for r in rows]
             ax.plot([min(min(tails), limit), min(max(tails), limit)], [y, y],
-                    color="black", linewidth=1, zorder=4)
+                    color="#333333", linewidth=.8, marker="|", markersize=7, zorder=4)
+            ax.scatter([min(tail, limit) for tail in tails], [y] * len(tails),
+                       s=16, facecolors="white", edgecolors="#333333", linewidths=.8, zorder=5)
             for name, value in (("p90", p90), ("p99", p99)):
                 text = f"{value:.0f}"
                 if any(r[name + "_timeout"] for r in rows):
@@ -575,15 +578,16 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
     axes[-1].set_xlabel(
         f"Latency (ms; reference time = wall-clock / {display_scale:.3f})"
         if reference_time else "Latency (ms)")
-    axes[0].legend(handles=[
+    fig.legend(handles=[
         Patch(color="#555555", label="p90"), Patch(color="#bbbbbb", label="p99"),
-        plt.Line2D([0], [0], color="black", label="p99 seed min-max (not a CI)"),
-    ], loc="lower right")
+        plt.Line2D([0], [0], color="#333333", linewidth=.8, marker="o",
+                   markerfacecolor="white", label="p99 seeds + min-max"),
+    ], loc="upper center", bbox_to_anchor=(.5, .965), ncol=3, frameon=False)
     fig.suptitle("Figure 7", fontsize=10)
     caption = (
         "Figure 7: Comparison of replica selection rules.\n"
         "Dark portions show the 90th percentile; light portions show the 99th percentile.\n"
-        f"Bars exceeding {limit / 1000:g} s are truncated. Black lines show the p99 range across seeds."
+        f"Bars exceeding {limit / 1000:g} s are truncated. Dots show each seed's p99; whiskers span min-max."
     )
     if deadline_us is not None:
         timeout = f"{deadline_us / 1e6 / divisor:.3g} s"

@@ -104,9 +104,14 @@ class AnalysisTests(unittest.TestCase):
                 self.assertEqual([ax.get_title() for ax in figure.axes], ["70% load", "90% load"])
                 kind = "failures" if mixed_errors else "timeouts"
                 names = [tick.get_text() for tick in figure.axes[1].get_yticklabels()]
-                for policy, count in (("RoundRobin", 408), ("Random", 269), ("WeightedRR", 219),
-                                      ("Prequal", 0)):
+                for policy, count in (("RoundRobin", 408), ("Random", 269), ("WeightedRR", 219)):
                     self.assertIn(f"{policy}\n{count} {kind}", names)
+                self.assertIn("Prequal", names)
+                self.assertFalse(any("\n0 " in name for name in names))
+                self.assertFalse(any("\n" in tick.get_text()
+                                     for tick in figure.axes[0].get_yticklabels()))
+                self.assertEqual(len(figure.legends), 1)
+                self.assertTrue(all(ax.get_legend() is None for ax in figure.axes))
                 caption = figure.texts[-1]
                 self.assertIn("Bars exceeding 2 s are truncated", caption.get_text())
                 self.assertIn("5 s (reference time)", caption.get_text())
@@ -122,6 +127,10 @@ class AnalysisTests(unittest.TestCase):
                 for ax in figure.axes:
                     self.assertGreaterEqual(ax.get_window_extent(renderer).y0, 0)
                     self.assertLessEqual(ax.title.get_window_extent(renderer).y1, figure.bbox.y1)
+                legend_bounds = figure.legends[0].get_window_extent(renderer)
+                self.assertGreater(legend_bounds.y0,
+                                   figure.axes[0].title.get_window_extent(renderer).y1)
+                self.assertLess(legend_bounds.y1, figure._suptitle.get_window_extent(renderer).y0)
                 self.assertTrue((Path(directory) / "figure7.png").is_file())
                 self.assertFalse((Path(directory) / "figure7.png.tmp").exists())
                 plt.close(figure)
@@ -167,6 +176,8 @@ class AnalysisTests(unittest.TestCase):
             self.assertTrue(all(bar.get_width() < 3300 for bar in ax.patches))
             self.assertFalse(any(">" in text.get_text() for text in ax.texts))
             self.assertEqual(max(max(line.get_xdata()) for line in ax.lines), 3000)
+            self.assertEqual(list(ax.collections[0].get_offsets()[:, 0]), [1700, 3000])
+            self.assertEqual(ax.lines[0].get_marker(), "|")
         plt.close(figure)
 
     def test_default_focus_ignores_simple_baseline_tails_but_retains_their_labels(self):

@@ -26,7 +26,9 @@ axis explanations remain in the saved metadata rather than the plot title.
 The x-axis still identifies reference-time scaling, and censored/clipped
 values retain `TO`, `ERR` and `>` markers. A bottom caption explains the bar
 percentiles and actual truncation limit. Counts beside each policy are
-timeouts when all recorded failures are timeouts, otherwise total failures.
+timeouts when all recorded failures are timeouts, otherwise total failures;
+zero counts are omitted. One legend above both panels explains the bar
+percentiles and the per-seed p99 dots with capped min-max whiskers.
 The caption uses the recorded deadline in displayed time; a 5-reference-second
 timeout is longer than five wall-clock seconds when the experiment is scaled.
 PNG exports are published atomically, and the layout reserves space for both
