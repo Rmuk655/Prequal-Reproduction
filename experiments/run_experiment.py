@@ -677,6 +677,8 @@ def trial(args, output, topology, phases, alpha_us, repeat, name):
 
 
 def run(args, calibration=None):
+    if getattr(args, "check_workload_preflight", False) and not args.auto_fit:
+        raise ValueError("--check-workload-preflight requires --auto-fit")
     if getattr(args, "preflight_only", False) and (
         not args.auto_fit or getattr(args, "skip_workload_preflight", False)
     ):
@@ -823,11 +825,19 @@ def run(args, calibration=None):
         requested = copy.deepcopy(args)
         manifest["reference_settings"] = dict(manifest["settings"])
         if args.auto_fit:
-            if getattr(args, "skip_workload_preflight", False):
+            check_requested = (getattr(args, "check_workload_preflight", False)
+                               or getattr(args, "preflight_only", False))
+            if getattr(args, "skip_workload_preflight", False) or not check_requested:
                 manifest["packing_preflight"] = {
-                    "status": "skipped", "validation": "unvalidated experimental override",
+                    "status": "skipped",
+                    "validation": ("unvalidated experimental override"
+                                   if getattr(args, "skip_workload_preflight", False)
+                                   else "not screened (opt-in check disabled)"),
+                    "reason": ("explicit override" if getattr(args, "skip_workload_preflight", False)
+                               else "opt-in check not requested"),
                 }
-                print("Warning: packing preflight skipped; workload consistency is unvalidated.",
+                print("Packing preflight not run; workload consistency is unvalidated "
+                      "(use --check-workload-preflight to enable the optional screen).",
                       file=sys.stderr, flush=True)
             else:
                 from experiments import packing_preflight
@@ -947,8 +957,11 @@ def options(argv=None):
                         help="fit requested servers after reserving client cores and one other core")
     parser.add_argument("--preflight-only", action="store_true",
                         help="run matched packing pilots without starting the full measurement")
-    parser.add_argument("--skip-workload-preflight", action="store_true",
-                        help="explicit unvalidated override of the automatic packing screen")
+    preflight = parser.add_mutually_exclusive_group()
+    preflight.add_argument("--check-workload-preflight", action="store_true",
+                           help="enable the optional matched packing screen before measurement")
+    preflight.add_argument("--skip-workload-preflight", action="store_true",
+                           help="explicitly skip the optional packing screen (already off by default)")
     parser.add_argument("--keep-raw", action="store_true",
                         help="retain request/server CSVs after CLI analysis (default: summaries only)")
     parser.add_argument("--allow-shared-cores", action="store_true",

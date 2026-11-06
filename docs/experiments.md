@@ -21,6 +21,10 @@ Use `--figure7-max-ms 5000` to explicitly cap the axis, or `--no-reference-time`
 for wall-clock milliseconds. `--figure7-max-ms auto` fits all policies;
 `--figure7-max-ms focus` selects the default focused scaling.
 These display defaults do not change experiment timing or Figure 6.
+Figure 7 uses a clean heading; calibration labels, scaling provenance and
+axis explanations remain in the saved metadata rather than the plot title.
+The x-axis still identifies reference-time scaling, and censored/clipped
+values retain `TO`, `ERR` and `>` markers.
 
 Redraw an existing Figure 7 without raw data or a new experiment:
 
@@ -46,7 +50,11 @@ one when packed, changing service residency and requests in flight even if
 nominal CPU load was preserved. Ten workers is a measured starting model, not
 the paper's published worker count; validate a short pilot before a full run.
 
-Auto-fit now runs a **matched packing screen before the full measurement**.
+The extra **matched packing screen is off by default**. Enable it with
+`--auto-fit --check-workload-preflight`, or use `--preflight-only` to run
+the screen without the full measurement. Both the direct runner and
+`reproduce_scaled` support the opt-in flag. Calibration, CPU quota checks
+and normal time/probe scaling still run without this extra screen.
 It compares the same small fleet (up to ten servers) on dedicated cores and at
 the requested packing factor, keeping workers, CPU work, client processes and
 seeds fixed. Each layout runs Random and Prequal at 70% load for two seeds,
@@ -72,9 +80,10 @@ pilot does not guarantee that one client core sustains the full fleet. If the
 pilot is smaller than the packing factor, it underfills the packed core and
 does not validate full-core contention; the report records that fill fraction.
 Hosts need at least three backend cores for the dedicated reference.
-`--skip-workload-preflight` is an explicit experimental override, recorded as
-unvalidated in the manifest; it is not an automatic fallback after rejection.
-Figure 6/7 charts from such overrides also display a scaling-unvalidated warning.
+`--skip-workload-preflight` remains an explicit override, recorded in the
+manifest; omitting the opt-in flag also records that the screen was not run.
+Figure 6 retains its unvalidated-scaling note; Figure 7 keeps that provenance
+in metadata without adding it to the clean heading.
 On rejection, the error and saved report suggest the maximum **dedicated**
 fleet within the resolved backend-core budget and retry arguments. For example,
 eleven available physical cores with one client core and one other-work core

@@ -56,6 +56,7 @@ def pilot_options(args, output, packed):
     pilot.network_monitor_seconds = 0
     pilot.no_plot = True
     pilot.skip_workload_preflight = True
+    pilot.check_workload_preflight = False
     pilot.preflight_only = False
     pilot.out = Path(output)
     if args.time_scale != "auto" and not packed:

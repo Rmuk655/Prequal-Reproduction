@@ -283,7 +283,7 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
 
 
 def packing_validation_note(manifest):
-    return ("Scaling UNVALIDATED: packing preflight explicitly skipped"
+    return ("Scaling UNVALIDATED: packing preflight not run"
             if manifest.get("packing_preflight", {}).get("status") == "skipped" else "")
 
 
@@ -566,13 +566,7 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
         Patch(color="#555555", label="p90"), Patch(color="#bbbbbb", label="p99"),
         plt.Line2D([0], [0], color="black", label="p99 seed min-max (not a CI)"),
     ], loc="lower right")
-    axis_note = ("Automatic full-range axis; " if display_limit_ms is None else
-                 f"Bars truncate at {limit:g} ms (>); ")
-    if display_limit_ms == "focus":
-        axis_note = f"Axis fits non-Random/RR/WRR policies; longer bars truncate at {limit:g} ms (>); "
-    fig.suptitle((label or "Scaled real-process measurements") + "\n"
-                 "Mean per-repeat percentiles. " + axis_note +
-                 "TO/ERR marks a censored repeat.", fontsize=10)
+    fig.suptitle("Figure 7", fontsize=10)
     save_plot(fig, output, "figure7")
     plt.close(fig)
     with (output / "figure7-replot.json").open("w") as stream:

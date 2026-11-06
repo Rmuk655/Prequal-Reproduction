@@ -8,6 +8,7 @@ from unittest.mock import patch
 from experiments import packing_preflight as preflight
 from experiments import packing_mini_run
 from experiments import run_experiment as runner
+from experiments import reproduce_scaled
 
 
 class PackingPreflightTests(unittest.TestCase):
@@ -28,7 +29,7 @@ class PackingPreflightTests(unittest.TestCase):
         return {"reference": phases, "packed": copy.deepcopy(phases)}
 
     def test_matched_pilots_preserve_model_and_only_change_packing_and_clock(self):
-        args = runner.options(["--servers", "100", "--auto-fit", "--workers", "10",
+        args = runner.options(["--servers", "100", "--auto-fit", "--check-workload-preflight", "--workers", "10",
                                "--out", "unused"])
         before = copy.deepcopy(vars(args))
         reference = preflight.pilot_options(args, Path("reference"), False)
@@ -45,6 +46,8 @@ class PackingPreflightTests(unittest.TestCase):
         self.assertFalse(reference.auto_fit)
         self.assertFalse(packed.auto_fit)
         self.assertTrue(packed.skip_workload_preflight)
+        self.assertFalse(packed.check_workload_preflight)
+        self.assertFalse(reference.check_workload_preflight)
         self.assertEqual(vars(args), before)
         args.time_scale = "30"
         reference = preflight.pilot_options(args, Path("reference"), False)
@@ -92,6 +95,31 @@ class PackingPreflightTests(unittest.TestCase):
                 saved = json.loads((output / "manifest.json").read_text())
                 self.assertEqual(saved["trials"], [])
                 self.assertEqual(saved["status"], "failed" if rejected else "preflight_complete")
+
+    def test_packing_gate_is_opt_in_and_explicit_check_is_forwarded_by_batch(self):
+        for flags, checked in (([], False), (["--check-workload-preflight"], True),
+                               (["--skip-workload-preflight"], False)):
+            with self.subTest(flags=flags), tempfile.TemporaryDirectory() as root:
+                args = runner.options(["--servers", "100", "--auto-fit",
+                                       "--out", str(Path(root) / "run"), *flags])
+                with patch.object(runner, "check_cpu_quota"), \
+                        patch.object(preflight, "run", return_value={"status": "passed"}) as gate, \
+                        patch.object(runner, "calibrate", side_effect=RuntimeError("reached calibration")):
+                    with self.assertRaisesRegex(RuntimeError, "reached calibration"):
+                        runner.run(args)
+                self.assertEqual(gate.call_count, int(checked))
+                manifest = json.loads((Path(root) / "run/manifest.json").read_text())
+                self.assertEqual(manifest["packing_preflight"]["status"],
+                                 "passed" if checked else "skipped")
+                batch = reproduce_scaled.options(["--out", root, *flags])
+                for figure in ("6", "7"):
+                    settings = reproduce_scaled.figure_options(batch, figure, Path(root) / figure)
+                    self.assertEqual(settings.check_workload_preflight, checked)
+
+    def test_explicit_packing_check_requires_auto_fit(self):
+        args = runner.options(["--servers", "3", "--check-workload-preflight", "--out", "unused"])
+        with self.assertRaisesRegex(ValueError, "--check-workload-preflight requires --auto-fit"):
+            runner.run(args)
 
     def test_rejected_screen_persists_report_and_trial_evidence(self):
         args = runner.options(["--servers", "100", "--auto-fit", "--out", "unused"])

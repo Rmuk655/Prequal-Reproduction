@@ -90,10 +90,12 @@ class AnalysisTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             with patch.object(analysis, "save_plot"), patch.object(plt, "close"):
                 analysis.plot_figure7(rows, Path(directory), display_scale=14.4,
-                                      reference_time=True)
+                                      reference_time=True,
+                                      label="Archived calibration\nScaling UNVALIDATED\nTime-scaled variant")
                 figure = plt.gcf()
         ax = figure.axes[0]
         self.assertEqual(ax.get_xlim(), (0, 100))
+        self.assertEqual(figure._suptitle.get_text(), "Figure 7")
         self.assertIn("reference time", figure.axes[-1].get_xlabel())
         self.assertEqual({text.get_text() for text in ax.texts}, {"10", "40"})
         self.assertAlmostEqual(ax.patches[0].get_width(), 40)

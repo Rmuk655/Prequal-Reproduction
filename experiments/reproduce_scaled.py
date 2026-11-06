@@ -33,6 +33,8 @@ def figure_options(args, figure, output):
         command.extend(["--client-exit-grace-seconds", str(args.client_exit_grace_seconds)])
     if args.skip_workload_preflight:
         command.append("--skip-workload-preflight")
+    if args.check_workload_preflight:
+        command.append("--check-workload-preflight")
     if figure == "6":
         command.extend(["--loads", *map(str, runner.SHARED_RAMP_LOADS)])
     return runner.options(command)
@@ -86,8 +88,11 @@ def options(argv=None):
     parser.add_argument("--workers", type=int, default=10,
                         help="workers per backend, independent of packing (default: 10)")
     parser.add_argument("--server-cores", type=int)
-    parser.add_argument("--skip-workload-preflight", action="store_true",
-                        help="explicit unvalidated override of the automatic packing screen")
+    preflight = parser.add_mutually_exclusive_group()
+    preflight.add_argument("--check-workload-preflight", action="store_true",
+                           help="enable the optional matched packing screen for both figures")
+    preflight.add_argument("--skip-workload-preflight", action="store_true",
+                           help="explicitly skip the optional packing screen (already off by default)")
     parser.add_argument("--keep-raw", action="store_true",
                         help="retain raw rows/captures after both statistical and network analysis")
     parser.add_argument("--seeds", type=int, nargs="+", default=[201, 202, 203])
