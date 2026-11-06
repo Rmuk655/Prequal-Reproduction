@@ -67,10 +67,10 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets: Figure 6 at N=9 and N=10, Figure 7 at N=9 and N=10. Plots are in `figures/`. |
 | Small-fleet sensitivity runs (pool size, probe rate, Q_RIF, max probe age) | Done | Ran on the IITH AI server. See `docs/experiments.md`, section "Small-fleet runs on the IITH AI server". |
 | Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
-| Extension (Hari) | Not started | See below. |
+| Extension (Hari) | Optional, plan ready | Routed multi-hop deployment with per-path `netem` delay; Prequal probes are blind to network RTT, optional "Prequal + RTT" variant. Plan: `docs/extension-routed-deployment.md`. |
 | Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
 | Adaptive probe timeout under delay and loss (Hari) | Not started | Own change that fixes what breaks under netem. See below. |
-| Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
+| Network realism (Hari) | Optional, smoke test passes | `sudo bash deploy/netns_test.sh`: client, router and 4 backends in network namespaces with near/far `netem` delay, 0 failed requests. Full runs (E1, E2) not done. |
 | References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
 | System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
 | Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
