@@ -221,7 +221,10 @@ def cpu_samples(trial, allocation, window_s=None):
 
 
 def save_plot(figure, output, name):
-    figure.savefig(output / f"{name}.png", dpi=180)
+    png = output / f"{name}.png"
+    temporary_png = output / f"{name}.png.tmp"
+    figure.savefig(temporary_png, format="png", dpi=180)
+    temporary_png.replace(png)
     path = output / f"{name}.svg"
     figure.savefig(path)
     path.write_text("\n".join(line.rstrip() for line in path.read_text().splitlines()) + "\n")
@@ -477,13 +480,15 @@ def replot_figure6(bundle_path, output):
 
 
 def plot_figure7(summary, output, label="", display_scale=1, reference_time=True,
-                 display_limit_ms="focus"):
+                 display_limit_ms="focus", deadline_us=None):
     import matplotlib.pyplot as plt
     from matplotlib.colors import to_rgb
     from matplotlib.patches import Patch
 
     if not math.isfinite(display_scale) or display_scale <= 0:
         raise ValueError("Figure 7 display scale must be finite and positive")
+    if deadline_us is not None and (not math.isfinite(deadline_us) or deadline_us <= 0):
+        raise ValueError("Figure 7 deadline must be finite and positive")
     if display_limit_ms not in (None, "focus") and (
         not math.isfinite(display_limit_ms) or display_limit_ms <= 0
     ):
@@ -521,12 +526,21 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
             limit = max(1., max(values) * 1.1)
     else:
         limit = display_limit_ms
-    fig, axes = plt.subplots(2, 1, figsize=(11, 10), sharex=True, constrained_layout=True)
+    only_timeouts = all("timeouts" in row and "failures" in row
+                        and float(row["timeouts"]) == row["failures"] for row in summary)
+    fig, axes = plt.subplots(2, 1, figsize=(11, 11), sharex=True)
+    fig.subplots_adjust(left=.14, right=.98, top=.94, bottom=.17, hspace=.16)
     for ax, load in zip(axes, (.7, .9)):
-        for i, (policy, _, color) in enumerate(styles):
+        policy_labels = []
+        for i, (policy, policy_label, color) in enumerate(styles):
             rows = [r for r in summary if r["policy"] == policy and abs(r["load"] - load) < 1e-6]
             if not rows:
                 raise ValueError(f"missing Figure 7 trial: {policy} at {load}")
+            name = policy_label
+            if all("failures" in row for row in rows):
+                failures = int(sum(row["failures"] for row in rows))
+                name += f"\n{failures} {'timeouts' if only_timeouts else 'failures'}"
+            policy_labels.append(name)
             # Show each repeat's quantile, not a pooled distribution hiding variability.
             p90 = sum(r["p90_us"] for r in rows) / len(rows) / 1000 / divisor
             p99 = sum(r["p99_us"] for r in rows) / len(rows) / 1000 / divisor
@@ -552,10 +566,9 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
                     va="center", ha="right" if at_limit else "left",
                     color="black", fontsize=8, fontweight="bold",
                 )
-        failures = sum(r.get("failures", 0) for r in summary if r["load"] == load)
         ax.set(xlim=(0, limit), ylim=(len(styles) - .2, -.8),
-               yticks=range(len(styles)), yticklabels=[s[1] for s in styles],
-               title=f"{load:.0%} load; {failures} request failures")
+               yticks=range(len(styles)), yticklabels=policy_labels,
+               title=f"{load:.0%} load")
         ax.grid(axis="x", alpha=.3, zorder=0)
         ax.spines[["right", "top"]].set_visible(False)
         ax.tick_params(axis="y", length=0)
@@ -567,12 +580,26 @@ def plot_figure7(summary, output, label="", display_scale=1, reference_time=True
         plt.Line2D([0], [0], color="black", label="p99 seed min-max (not a CI)"),
     ], loc="lower right")
     fig.suptitle("Figure 7", fontsize=10)
+    caption = (
+        "Figure 7: Comparison of replica selection rules.\n"
+        "Dark portions show the 90th percentile; light portions show the 99th percentile.\n"
+        f"Bars exceeding {limit / 1000:g} s are truncated. Black lines show the p99 range across seeds."
+    )
+    if deadline_us is not None:
+        timeout = f"{deadline_us / 1e6 / divisor:.3g} s"
+        if reference_time:
+            timeout += " (reference time)"
+        caption += (f"\nPer-policy timeout counts are requests exceeding the {timeout} deadline."
+                    if only_timeouts else
+                    f"\nTimeout deadline: {timeout}; failures may also include other request errors.")
+    fig.text(.5, .025, caption, ha="center", va="bottom", fontsize=9)
     save_plot(fig, output, "figure7")
     plt.close(fig)
     with (output / "figure7-replot.json").open("w") as stream:
         json.dump({"version": 1, "figure": "7", "summary": summary, "options": {
             "label": label, "display_scale": display_scale, "reference_time": reference_time,
             "display_limit_ms": display_limit_ms,
+            "deadline_us": deadline_us,
         }}, stream, allow_nan=False)
         stream.write("\n")
 
@@ -590,7 +617,8 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
             bundle["settings"].get("label", ""), packing_validation_note(bundle),
         )))}
         bundle = {"version": 1, "figure": "7", "summary": rows,
-                  "settings": settings, "timing": bundle.get("timing", {})}
+                  "settings": settings, "timing": bundle.get("timing", {}),
+                  "deadline_us": bundle.get("deadline_us")}
     if bundle.get("figure") != "7":
         if figure7_max_ms != "saved":
             raise ValueError("--figure7-max-ms applies only to Figure 7 summaries")
@@ -603,7 +631,8 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
     if options is None:
         factor = bundle.get("timing", {}).get("factor", 1)
         options = {"label": bundle["settings"].get("label", ""),
-                   "display_scale": factor, "reference_time": True}
+                   "display_scale": factor, "reference_time": True,
+                   "deadline_us": bundle.get("deadline_us")}
     if figure7_max_ms != "saved":
         options = {**options, "display_limit_ms": figure7_max_ms}
     plot_figure7(bundle["summary"], output, **options)
@@ -669,7 +698,7 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
             units = "reference-time latency" if reference_time else "actual wall-clock latency"
             label = (label + f"\nTime-scaled variant: {factor:.3g}x; {units}").strip()
         plot_figure7(summary, output, label, factor, reference_time=reference_time,
-                     display_limit_ms=figure7_max_ms)
+                     display_limit_ms=figure7_max_ms, deadline_us=manifest["deadline_us"])
     return summary
 
 

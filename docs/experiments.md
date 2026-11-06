@@ -24,7 +24,13 @@ These display defaults do not change experiment timing or Figure 6.
 Figure 7 uses a clean heading; calibration labels, scaling provenance and
 axis explanations remain in the saved metadata rather than the plot title.
 The x-axis still identifies reference-time scaling, and censored/clipped
-values retain `TO`, `ERR` and `>` markers.
+values retain `TO`, `ERR` and `>` markers. A bottom caption explains the bar
+percentiles and actual truncation limit. Counts beside each policy are
+timeouts when all recorded failures are timeouts, otherwise total failures.
+The caption uses the recorded deadline in displayed time; a 5-reference-second
+timeout is longer than five wall-clock seconds when the experiment is scaled.
+PNG exports are published atomically, and the layout reserves space for both
+load panels and the caption.
 
 Redraw an existing Figure 7 without raw data or a new experiment:
 

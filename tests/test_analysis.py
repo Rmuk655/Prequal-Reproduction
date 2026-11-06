@@ -80,6 +80,52 @@ class AnalysisTests(unittest.TestCase):
         self.assertTrue(result["p99_censored"])
         self.assertEqual(result["errors_per_s"], 1)
 
+    def test_figure7_export_keeps_both_loads_caption_and_per_policy_failure_counts(self):
+        import matplotlib.pyplot as plt
+        for mixed_errors in (False, True):
+            with self.subTest(mixed_errors=mixed_errors), tempfile.TemporaryDirectory() as directory:
+                rows = []
+                for load in (.7, .9):
+                    for policy in analysis.POLICIES:
+                        failures = {"round_robin": 408, "random": 269, "wrr": 219}.get(policy, 0)
+                        failures = failures if load == .9 else 0
+                        rows.append({
+                            "policy": policy, "load": load, "failures": failures,
+                            "timeouts": failures - (1 if mixed_errors and policy == "random"
+                                                   and load == .9 else 0),
+                            "p90_us": 100000, "p99_us": 6000000 if failures else 500000,
+                            "p90_timeout": False, "p90_censored": False,
+                            "p99_timeout": False, "p99_censored": False,
+                        })
+                with patch.object(plt, "close"):
+                    analysis.plot_figure7(rows, Path(directory), display_scale=2,
+                                          display_limit_ms=2000, deadline_us=10_000_000)
+                    figure = plt.gcf()
+                self.assertEqual([ax.get_title() for ax in figure.axes], ["70% load", "90% load"])
+                kind = "failures" if mixed_errors else "timeouts"
+                names = [tick.get_text() for tick in figure.axes[1].get_yticklabels()]
+                for policy, count in (("RoundRobin", 408), ("Random", 269), ("WeightedRR", 219),
+                                      ("Prequal", 0)):
+                    self.assertIn(f"{policy}\n{count} {kind}", names)
+                caption = figure.texts[-1]
+                self.assertIn("Bars exceeding 2 s are truncated", caption.get_text())
+                self.assertIn("5 s (reference time)", caption.get_text())
+                self.assertEqual("other request errors" in caption.get_text(), mixed_errors)
+                figure.canvas.draw()
+                renderer = figure.canvas.get_renderer()
+                caption_bounds = caption.get_window_extent(renderer)
+                self.assertGreaterEqual(caption_bounds.x0, 0)
+                self.assertLessEqual(caption_bounds.x1, figure.bbox.x1)
+                self.assertGreaterEqual(caption_bounds.y0, 0)
+                self.assertLess(caption_bounds.y1,
+                                figure.axes[-1].xaxis.label.get_window_extent(renderer).y0)
+                for ax in figure.axes:
+                    self.assertGreaterEqual(ax.get_window_extent(renderer).y0, 0)
+                    self.assertLessEqual(ax.title.get_window_extent(renderer).y1, figure.bbox.y1)
+                self.assertTrue((Path(directory) / "figure7.png").is_file())
+                self.assertFalse((Path(directory) / "figure7.png.tmp").exists())
+                plt.close(figure)
+
     def test_reference_chart_scales_values_and_keeps_labels_separate(self):
         import matplotlib.pyplot as plt
         rows = [{
