@@ -6,6 +6,7 @@ build
 graphify-out/
 .vscode/
 .tools/
+results/
 
 # files
 TODO.md
@@ -13,34 +14,7 @@ docs/course/
 
 # Keep experiment raw data locally without committing millions of generated rows.
 __pycache__/
-results/**/client-*.csv
-results/**/server-*.csv
-!results/ll-client-count/server-distribution.csv
-results/**/*.log
-results/**
 
-# Scratch and interrupted runs remain available locally for investigation.
-results/smoke-*/
-results/figure6/
-results/figure6-reference-profile/
-results/figure6-restart/
-results/figure7-sweep/cells/
-results/figure7-sweep/calibrations/
-results/antagonist-shape-sweep/cells/
-results/antagonist-shape-sweep/calibrations/
-results/ll-client-count/cells/
-results/ll-client-count/calibration/
-results/supplemental/cells/
-results/supplemental/pilots/
-results/supplemental/calibration-0/
-results/supplemental/calibration-5/
-results/supplemental-corrected/cells/
-results/supplemental-corrected/pilots/
-results/supplemental-corrected/calibration-0/
-results/supplemental-corrected/calibration-5/
-results/ll-tie-controls/cells/
-!results/ll-tie-controls/server-distribution.csv
-results/ll-candidates/cells/
-!results/ll-candidates/server-distribution.csv
-results/stale_info_sweep/cells/
-results/stale_info_sweep/calibration/
+# Local virtualenv and personal notes
+.venv/
+docs/plan.md

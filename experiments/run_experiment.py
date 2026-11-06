@@ -626,6 +626,8 @@ def calibrate(args, output, topology):
     if len(solitary) < 20:
         raise RuntimeError(f"only {len(solitary)} successful RIF-1 samples; increase --calibration-seconds")
     alpha_us = statistics.median(solitary)
+    if args.linear_alpha_us:
+        alpha_us = args.linear_alpha_us
     # CPU work is explicitly measured in CPU microseconds; calibration validates
     # this against actual counters rather than treating wall service time as CPU.
     cpu_delta = completed_delta = 0
@@ -1033,6 +1035,8 @@ def options(argv=None):
     parser.add_argument("--q-rif", type=float, default=None)
     parser.add_argument("--hcl-inclusive", action="store_true")
     parser.add_argument("--linear-lambda", type=float, default=.5)
+    parser.add_argument("--linear-alpha-us", type=float, default=0,
+                        help="fixed Linear alpha in microseconds; 0 uses the calibrated value")
     parser.add_argument("--repeats", type=int, help="independent trials (Figure 6 default 3; otherwise 1)")
     parser.add_argument("--repeat-seeds", type=int, nargs="+")
     parser.add_argument("--label", default="", help="additional Figure 7 chart label")

@@ -57,7 +57,94 @@ Done so far:
 - **Server-side measurements**
   - Backend RIF and CPU utilisation sampling, written to `results/` for analysis.
 
-### Remaining work
+### Remaining work (current, 2026-11-05)
+
+Course rules (`ProjectOrientation.pdf`): a networked-software project, where a reproduction of a good paper is accepted. A References section is required. Grading covers the problem statement (originality, challenge), system design, module implementation, end-to-end integration, performance evaluation and presentation. Final evaluation is a live presentation and demo, with near-real-world deployment expected. Target: the "Very High" column, which needs an original, technically sound extension on top of the reproduction.
+
+| Item | Status | Note |
+|---|---|---|
+| Backend, antagonist, metrics, experiment runner | Done | The antagonist is a capacity controller inside the backend. See `docs/experiments.md`. |
+| Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets: Figure 6 at N=9 and N=10, Figure 7 at N=9 and N=10. Plots are in `figures/`. |
+| Small-fleet sensitivity runs (pool size, probe rate, Q_RIF, max probe age) | Done | Ran on the IITH AI server. See `docs/experiments.md`, section "Small-fleet runs on the IITH AI server". |
+| Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
+| Extension (Hari) | Not started | See below. |
+| Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
+| Adaptive probe timeout under delay and loss (Hari) | Not started | Own change that fixes what breaks under netem. See below. |
+| Network realism (Hari) | Not started | All runs so far use localhost on one machine. See below. |
+| References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
+| System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
+| Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
+
+### Beyond the paper
+
+Checked against the NSDI'24 paper, including Appendix A (arXiv v1): the paper covers the nine policies, probe rate (Fig 8), RIF quantile (Fig 9), pool size 16, error aversion, synchronous mode and the Linear rule sweep (Fig 10, Appendix A). These are reproduction. Not in the paper:
+
+| Item | Where |
+|---|---|
+| Small fleets (N=6, 9, 10, 12) against the paper's 100 replicas | `figures/`, `docs/experiments.md` |
+| LL-Po(d)C for d = 1 to 10, YARP at several probe rates | `--policies` in `experiments/run_experiment.py` |
+| Stale-information sweep, max-probe-age sweep | `experiments/stale_info_sweep.py`, server runs |
+| Packet-capture network analysis | `figures/network-analysis/` |
+| Planned: emulated delay, loss, bandwidth (netem) and an adaptive probe timeout | Hari sections below |
+
+Appendix A reproduction: the Linear lambda sweep was run with 13 lambda values on a 10-server fleet (5 slow at 2x, 94% load, three seeds); results and figure in `docs/experiments.md` and `figures/linear-lambda-sweep.png`.
+
+#### Hari: extension
+
+Implement error aversion in `load_balancer/` so a replica that fails fast but reports low load (a sinkhole) is avoided. Optionally add the synchronous probing mode for an async versus sync comparison. The design is in `docs/plan.md` section 5. Deliverables: the implementation, unit tests, an experiment where some backends fail fast, and a figure comparing Prequal with and without the extension.
+
+#### Hari: deployment
+
+Fill in `docker/Dockerfile.backend`, `docker/Dockerfile.load-balancer` and `docker/docker-compose.yml`: N backends and the clients on one bridge network, a mounted `results/` volume, and a single command that runs a small Figure 6 or 7 sweep. Other places to deploy, from simplest to most realistic:
+
+- Linux network namespaces or Mininet on one host, with no Docker needed (needs root).
+- Several VMs (VirtualBox, Multipass or QEMU) on one machine.
+- Free-tier cloud VMs in different regions, which give real wide-area latency and are the strongest case for the deployment bonus.
+- The GitHub Actions hosted runner, already used in `.github/workflows/prequal-100x100.yml`.
+
+#### Live demo (short runs, no 12-hour sweep)
+
+The full Figure 6/7 runs take 30-40 minutes at N=9/10 and hours at N=100, so the demo uses short runs. Show the measured numbers from `figures/` for the full runs. Commands (from the repo root, venv active, `MPLBACKEND=Agg`):
+
+```sh
+# 1. About 15 s: layout check on a 4-server smoke config.
+python -m experiments.run_experiment --config experiments/configs/baseline.yaml --out results/demo-smoke
+
+# 2. About 2 min each: Prequal alone at N=9, one repeat, one load level set (no plot).
+python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml \
+  --servers 9 --policies prequal --repeats 1 --repeat-seeds 201 --no-plot --out results/demo-prequal
+# Same with a baseline policy for comparison: change `--policies prequal` to `--policies wrr` (or random, round_robin).
+```
+
+Rehearse these before the evaluation and keep the output folders ready in case the live run fails.
+
+#### Hari: network realism (re-run under realistic networks)
+
+Goal: repeat a short run with delay, loss and a bandwidth limit between clients and backends, and compare against the localhost baseline. Every run uses `127.0.0.1` (backend ports from 19000), so emulating the network on the loopback device `lo` needs no code change and no Docker.
+
+```sh
+# Needs root (sudo) and the netem kernel module. Test that this command succeeds first.
+sudo tc qdisc add dev lo root netem delay 10ms loss 0.1% rate 100mbit
+# Run the same short job as the demo (Prequal and one baseline policy), writing to a new folder per setting.
+python -m experiments.run_experiment --config experiments/configs/selection_rules_calibrated.yaml \
+  --servers 9 --policies prequal wrr --repeats 1 --repeat-seeds 201 --no-plot --out results/net-d10-l0.1
+# ALWAYS remove the emulation afterwards; it affects all localhost traffic.
+sudo tc qdisc del dev lo root
+```
+
+Settings to run: delay 1, 10 and 50 ms (each packet is delayed once per direction, so the round trip is twice that), loss 0, 0.1% and 1%, and one rate limit (for example `rate 10mbit`), plus the plain localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so record the probe timeout counts, p99 latency and error rate from `summary.csv`. Deliverables: the results, a figure (p99 against delay and loss, Prequal against the baseline), and a section in `docs/experiments.md` with the exact commands used.
+
+Not yet tested: WSL2 kernels often lack the `sch_netem` module. If the `tc` command fails, run it on a Linux VM (VirtualBox, Multipass) or use Linux network namespaces with veth pairs. The IITH AI server has no root, so it cannot apply netem.
+
+#### Hari: adaptive probe timeout (own extension, after the netem runs)
+
+Probes use a fixed 50 ms timeout (`probe_timeout_ms`). With 50 ms one-way delay or 1% loss most probes should time out, so the pool empties and Prequal falls back to random picks. Fix and test:
+
+1. Config-only variant (no code): set `probe_timeout_ms` to about 2x the one-way delay plus 20 ms for each netem setting, and compare against the default.
+2. Adaptive variant: in `load_balancer/src/probe_manager.cpp` keep a per-server EWMA of probe round-trip time and use `max(50 ms, 3 x EWMA)` as that server's timeout, capped at about 500 ms. Add a config key (for example `probe_timeout_adaptive`, default false) so one binary runs both.
+3. Report p99, error rate, probe timeout count and pool size for default, config-only and adaptive timeouts at each netem setting. Details and steps: `docs/demo-and-extensions.md`, section 2, step 6.
+
+#### Original remaining work (initial plan, superseded)
 
 - **Backend and antagonist**: everything under Krishnan above (both directories are still empty placeholders).
 - **Metrics (`metrics/`)**: `recorder.h` / `collector.cpp` to gather client CSVs and backend samples; `analysis.py` for latency percentiles, error rate, throughput, probe overhead and RIF/CPU distributions, plus plots.

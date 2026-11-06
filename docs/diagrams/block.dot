@@ -1,0 +1,14 @@
+digraph G { rankdir=LR; node [shape=box, style="rounded,filled", fontname=Helvetica, fillcolor="#eef4ff"]; edge [fontname=Helvetica, fontsize=10];
+subgraph cluster_c { label="Client process (workload generator)"; style=rounded; fillcolor="#f7fbff";
+ ARR [label="Arrival generator"]; R [label="Router\nroute / on_send / on_complete"];
+ POL [label="Selection policy\nPrequal, WRR, LL, LL-Po2C,\nYARP-Po2C, Linear, C3, random, RR"];
+ POOL [label="Probe pool\n(max 16 probes)", shape=cylinder, fillcolor="#ffe9c7"];
+ PM [label="ProbeManager\nbackground worker threads", fillcolor="#fde2e2"]; CNT [label="Client-local\noutstanding counts"];
+ ARR->R; R->POL; POL->POOL [dir=both]; R->PM [label="on_query"]; PM->POOL [label="fold replies"]; R->CNT; }
+subgraph cluster_b { label="Backend servers 1..N"; style=rounded;
+ RX [label="RPC reception", fillcolor="#e3f6e3"]; W [label="Work threads\n(duty-cycled CPU)", fillcolor="#e3f6e3"];
+ PH [label="Probe handler thread", fillcolor="#e3f6e3"]; T [label="RIF + latency tracker\nRIF++ admit, RIF-- done", fillcolor="#e8e3f6"];
+ A [label="Antagonist thread\nvaries available CPU", fillcolor="#e0e0e0"]; RX->W; RX->PH; PH->T; W->T; A->W; }
+R->RX [label="WORK RPC to chosen server", color="#1f5fbf", penwidth=2];
+PM->PH [label="PROBE RPC to sampled servers", style=dashed, color="#e08a00"];
+PH->PM [label="RIF + est. latency", style=dashed, color="#6a3fc0"]; }

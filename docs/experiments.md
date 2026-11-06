@@ -957,6 +957,81 @@ Linear lambda=0.10 is the older optimized variant, not the paper's 0.50
 baseline or the archive's separate alpha-normalized 0.6958 diagnostic.
 Charts identify the calibrated parameters explicitly.
 
+### Linear lambda sweep versus the paper's Appendix A
+
+The paper's Appendix A sweeps 13 lambda values (0 to 1 in steps of 0.1, finer
+above 0.7) with a fixed alpha of 75 ms. Our sweep (`LAMBDAS` in
+`experiments/sweep_figure7.py`) has 6 values: 0, 0.1, 0.25, 0.5, 0.75, 1. Both
+include the latency-only (0) and RIF-only (1) endpoints and use the same score,
+(1-lambda)*latency + lambda*alpha*RIF. Our alpha is measured per fleet (median
+latency at RIF=1) instead of fixed at 75 ms, because our fleet has different
+service times. This is therefore a coarser sweep with a calibrated alpha, not a
+replication of the appendix sweep. A full replication would use the paper's 13
+lambda values with alpha fixed at 75 ms.
+
+#### Appendix A style run (IITH AI server, 2026-11-05)
+
+Run to follow the appendix setup: 10 servers, 5 of them 2x slower (`--slow-servers 5
+--slow-multiplier 2`), no antagonist, 94% offered load, 10 clients, three seeds
+(201 alone; 202 and 203 run in parallel afterwards), 5 s warmup and a 56 to 64 s
+phase, about 93 s per run. Linear alpha was calibrated at 5% load per run (46 to 53
+ms, the same order as the paper's 75 ms; the runner has no fixed-alpha option, so
+alpha is not exactly 75 ms). 13 lambda values: 0, 0.1 to 0.9 in 0.1 steps, 0.95,
+0.975, 1 (the finer points above 0.9 are our choice; the paper only says finer above
+0.7). Prequal ran with Q_RIF=0.84 on the same fleet. Zero failures in every run. All
+three seeds are reported. Raw output: `results/server-linear-lambda*/` (not
+tracked); script `experiments/plot_linear_lambda.py`. The seed 201 run used
+a slightly different time scale than 202 and 203 (1.83x against about 1.6x), so
+absolute latencies differ a little between seeds.
+
+![Linear lambda sweep](../figures/linear-lambda-sweep.png)
+
+| lambda | p50 mean (ms) | p99 mean (ms) | p99 seed 201 | seed 202 | seed 203 |
+|---|---|---|---|---|---|
+| 0 (latency only) | 48.2 | 641.3 | 512 | 626 | 786 |
+| 0.1 | 44.1 | 385.4 | 350 | 370 | 436 |
+| 0.2 | 43.6 | 341.0 | 319 | 320 | 384 |
+| 0.3 | 44.3 | 320.3 | 300 | 291 | 370 |
+| 0.4 | 45.1 | 315.6 | 286 | 299 | 362 |
+| 0.5 | 45.7 | 317.3 | 287 | 307 | 359 |
+| 0.6 | 46.3 | 316.7 | 300 | 286 | 364 |
+| 0.7 | 46.9 | 323.1 | 293 | 308 | 368 |
+| 0.8 | 47.1 | 345.1 | 311 | 338 | 386 |
+| 0.9 | 47.3 | 357.9 | 326 | 348 | 400 |
+| 0.95 | 47.5 | 360.3 | 318 | 355 | 408 |
+| 0.975 | 47.4 | 365.9 | 339 | 356 | 402 |
+| 1 (RIF only) | 48.5 | 376.1 | 337 | 364 | 427 |
+| Prequal (HCL, Q_RIF=0.84) | 44.1 | 329.9 | 296 | 308 | 386 |
+
+Reading, over three seeds: latency-only Linear is clearly worst (p99 641 ms). Mixes
+with lambda of 0.3 to 0.7 give p99 of about 316 to 323 ms and RIF-only gives 376 ms;
+in every seed RIF-only is above the lambda 0.4 to 0.6 mixes, so the mixes beating
+RIF-only is not seed noise in this setup. Prequal (330 ms) is about 12% below
+RIF-only in every seed and statistically level with the best mixes (the seed spread
+is 296 to 386 ms). So we reproduce "latency-only is worst" and "Prequal beats
+RIF-only", but not the paper's claim that RIF-only beats the linear mixes: at
+N=10 with calibrated alpha the best lambda is interior (0.3 to 0.7). We have not
+tested whether the fleet size, the alpha value (46 to 53 ms against 75 ms) or the
+short phase explains the difference.
+
+Follow-up tests of those three explanations (p99 in ms; baseline is the run above,
+same seeds where two are shown; all runs 0 failures):
+
+| Test | Linear lambda=0.5 | Linear RIF-only | Prequal |
+|---|---|---|---|
+| Baseline N=10, calibrated alpha (seeds 201 / 202) | 287 / 307 | 337 / 364 | 296 / 308 |
+| Fixed alpha = 75 ms, N=10 (201 / 202) | 305 / 310 | 350 / 393 | not affected |
+| Phase 150 s instead of about 60 s, N=10 (201 / 202) | 334 / 322 | 395 / 393 | 354 / 338 |
+| N=18 fleet, 2 servers per core, 9 slow (201) | 146 | 199 | 141 |
+
+In every variant the lambda=0.5 mix stays below RIF-only (by 13 to 25%) and Prequal
+stays below RIF-only, so the difference from the paper is not explained by the
+calibrated alpha, the short phase or a larger fleet up to 18 servers. N=20 and
+above does not fit on the 10 physical cores we have; N=100 is the paper's size and
+was not tested for this sweep. The runner option `--linear-alpha-us` fixes alpha
+for the first test. Raw output: `results/server-linear-why/` and
+`results/wsl-linear-why/` (not tracked).
+
 ### Staged parameter sweep
 
 ```sh
@@ -1940,3 +2015,20 @@ Plots can be regenerated without rerunning processes:
 MPLBACKEND=Agg python metrics/analysis.py results/figure6/manifest.json
 MPLBACKEND=Agg python metrics/analysis.py results/figure7/manifest.json
 ```
+
+## Small-fleet runs on the IITH AI server
+
+Run on 2026-11-05 with `experiments.run_experiment` on a shared server, one run at a time, at nice 10. Prequal-only sensitivity runs take about 107 s each. All runs exited 0.
+
+| Run | Config | Duration | Output |
+|---|---|---|---|
+| Fig 6, N=10 | `load_ramp.yaml`, `--servers 10` | 1881 s | `figures/fig6-load-ramp-n10-small-fleet.{png,svg}` |
+| Fig 7, N=9 | `selection_rules_calibrated.yaml`, `--servers 9` | 2291 s | `figures/fig7-selection-rules-n9-small-fleet.{png,svg}` |
+| Fig 6, N=9 | `load_ramp.yaml`, `--servers 9` | 1887 s | `figures/fig6-load-ramp-n9-small-fleet.{png,svg}` |
+| Fig 7, N=10 | `selection_rules_calibrated.yaml`, `--servers 10` | 2362 s | `figures/fig7-selection-rules-n10-small-fleet.{png,svg}` |
+| Pool size 2, 3, 5 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Probe rate 1, 5 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Q_RIF 0.2, 0.84 | Prequal only | about 107 s each | local `results/server-small-fleet/` |
+| Max probe age 250 ms and 4000 ms, N=6 and N=12 | Prequal only | 106-115 s each | local `results/server-small-fleet/` |
+
+Raw output (about 730 MB) stays in the git-ignored `results/server-small-fleet/`, with run logs in its `logs/` folder.
