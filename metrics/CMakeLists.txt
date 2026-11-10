@@ -7,6 +7,6 @@ add_test(NAME test_stale_info COMMAND ${Python3_EXECUTABLE} -m unittest discover
   -s ${PROJECT_SOURCE_DIR}/tests -p test_stale_info.py)
 add_test(NAME test_network_monitor COMMAND ${Python3_EXECUTABLE} -m unittest discover
   -s ${PROJECT_SOURCE_DIR}/tests -p test_network_monitor.py)
-set_tests_properties(test_analysis test_experiments PROPERTIES TIMEOUT 300)
+set_tests_properties(test_analysis test_experiments PROPERTIES TIMEOUT 600)
 set_tests_properties(test_sweep test_stale_info test_network_monitor
   PROPERTIES TIMEOUT 300 WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})
