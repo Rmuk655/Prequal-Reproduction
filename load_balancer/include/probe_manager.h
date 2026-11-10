@@ -54,6 +54,9 @@ namespace lb {
     clock_utils::Duration min_backoff = std::chrono::milliseconds(10);
     clock_utils::Duration max_backoff = std::chrono::seconds(1);
     uint64_t seed = 1;
+    // Prequal + RTT: add the client-measured probe round-trip time to the
+    // backend's reported latency, so HCL sees network delay. Off by default.
+    bool add_rtt = false;
   };
 
   // Probe overhead counters (exposed via Policy/Router for metrics).

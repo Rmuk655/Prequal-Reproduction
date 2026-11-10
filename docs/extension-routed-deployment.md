@@ -297,8 +297,12 @@ Figures (put in `figures/`, one script `experiments/plot_netns.py`):
   "Prequal + RTT". Expected effect: the far share drops below 0.5 and p50 falls, with p99 limited
   by the near backends' capacity. Compare plain Prequal, Prequal + RTT, RIF-only and round robin
   across the E2 delay sweep.
-- Probes to far backends also take longer, so they arrive later and may be skipped. Check this
-  with the probe timeout (200 ms default; keep the delay well under it).
+  **Done on branch `prequal-rtt`** (results in `docs/prequal-rtt.md`): far share 0.03-0.13 instead
+  of 0.50 up to 1200 qps, mean latency 44-80% lower than plain Prequal, and the gain grows with
+  the delay (47.7 to 9.6 ms at 40 ms one way). RIF-only was not part of that sweep.
+- Probes to far backends also take longer, so they arrive later and may be skipped. The default
+  probe timeout is 50 ms, so a far RTT above that drops every far probe. `deploy/netns_rtt.sh`
+  sets the timeout to max(50, 4 x far one-way delay) ms.
 
 Whatever the outcome, report it as measured. A result where Prequal does not win is still a valid
 finding.
@@ -309,7 +313,7 @@ finding.
 |---|---|---|
 | `netns_topology.sh up` / `check` / `down` work twice in a row | Not implemented | |
 | E1 matches E0 within seed noise | Not implemented | Validates the setup |
-| E2 finished, 0 failed requests | Not implemented | |
+| E2 finished, 0 failed requests | Done (Prequal, Prequal + RTT, round robin) | Branch `prequal-rtt`, `docs/prequal-rtt.md`; far 5/10/20/40 ms at 400 qps, 3 seeds, 0 failed |
 | Two figures + table in `docs/experiments.md` | Not implemented | |
 | 2-minute demo script (`up`, `check`, one short run, plot, `down`) | Not implemented | For the live evaluation |
 | References added (netns, netem, routing lab) | Not implemented | |

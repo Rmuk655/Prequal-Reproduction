@@ -71,6 +71,7 @@ namespace lb {
     struct Pending {
       uint64_t id;
       clock_utils::TimePoint deadline;
+      clock_utils::TimePoint sent;
     };
 
     // One per server, owned (and only touched) by its worker thread.
@@ -239,7 +240,8 @@ namespace lb {
         return;
       }
       sent.fetch_add(1, std::memory_order_relaxed);
-      sc.pending.push_back({id, clock_utils::now() + params.probe_timeout});
+      const auto t = clock_utils::now();
+      sc.pending.push_back({id, t + params.probe_timeout, t});
     }
 
     void handle_frame(ServerConn& sc, const wire::Frame& f) {
@@ -252,6 +254,7 @@ namespace lb {
       auto it = std::find_if(sc.pending.begin(), sc.pending.end(),
                              [&](const Pending& p) { return p.id == f.request_id; });
       if (it == sc.pending.end()) return;   // late reply to a probe that already timed out
+      const clock_utils::TimePoint sent_at = it->sent;
       sc.pending.erase(it);
       wire::ProbeResp r;
       if (!wire::decode_payload(f.payload, r)) {
@@ -265,6 +268,11 @@ namespace lb {
       p.latency_us = static_cast<double>(r.latency_us);
       p.latency_stale = r.latency_stale;
       p.received = clock_utils::now();   // receipt time, per the paper
+      // Skip probes without a latency estimate yet (latency_stale && latency_us == 0):
+      // HCL uses that pair to fall back to RIF ordering.
+      if (params.add_rtt && !(p.latency_stale && p.latency_us == 0))
+        p.latency_us += static_cast<double>(
+            std::chrono::duration_cast<std::chrono::microseconds>(p.received - sent_at).count());
       pool.add(p);
       received.fetch_add(1, std::memory_order_relaxed);
     }

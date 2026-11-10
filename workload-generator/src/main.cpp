@@ -61,6 +61,7 @@ namespace {
       "                         (default 2, as the paper suggests; 1 = only when empty)\n"
       "  --probe-max-age-ms N   probe expiry (default 1000)\n"
       "  --probe-timeout-ms N   probe reply timeout (default 50)\n"
+      "  --probe-add-rtt 0|1    Prequal + RTT: add probe RTT to reported latency (default 0)\n"
       "  --idle-probe-ms N      idle probing interval (default 100)\n"
       "  --ewma-alpha X         latency EWMA weight (default 0.2)\n"
       "  --unhealthy-after N    consecutive errors before a server is skipped (default 3)\n"
@@ -87,7 +88,7 @@ namespace {
       "config", "help", "servers", "weights", "policy", "ramp", "qps", "duration",
       "cost_mean", "cost_sd", "seed", "out", "timeout_ms", "max_outstanding",
       "q_rif", "r_probe", "r_remove", "delta", "pool_size", "min_select_size", "probe_max_age_ms",
-      "probe_timeout_ms", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
+      "probe_timeout_ms", "probe_add_rtt", "idle_probe_ms", "ewma_alpha", "unhealthy_after",
       "cooldown_ms", "wrr_dynamic", "wrr_weight_mode", "start_us", "policy_phases",
       "linear_alpha_us", "linear_lambda", "num_clients", "c3_beta", "yarp_poll_ms",
       "logical_clients", "logical_client_offset", "routing_diagnostics",

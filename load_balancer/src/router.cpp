@@ -90,6 +90,7 @@ namespace lb {
     rc.pool.min_select_size = static_cast<size_t>(min_select);
     rc.pool.max_age = ms(max_age_ms);
     rc.probe.probe_timeout = ms(timeout_ms);
+    rc.probe.add_rtt = cfg.get_bool("probe_add_rtt", false);
     rc.probe.idle_probe_interval = ms(idle_ms);
 
     uint64_t seed = static_cast<uint64_t>(cfg.get_int("seed", static_cast<int64_t>(rc.seed)));

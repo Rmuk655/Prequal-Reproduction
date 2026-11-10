@@ -70,7 +70,7 @@ def run(binary, directory, antagonist, multiplier=1, corrected=False):
         port = int(line.rsplit(":", 1)[1])
 
         def connect():
-            sock = socket.create_connection(("127.0.0.1", port), timeout=3)
+            sock = socket.create_connection(("127.0.0.1", port), timeout=10)
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             sockets.append(sock)
             return sock

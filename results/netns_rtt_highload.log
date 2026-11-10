@@ -1,0 +1,166 @@
+== near 0.5 ms, far 10 ms one way, probe timeout 50 ms; ping from h1
+10.0.2.11 rtt min/avg/max/mdev = 1.719/27.748/76.518/34.511 ms
+10.0.3.11 rtt min/avg/max/mdev = 20.988/28.918/43.884/10.588 ms
+== prequal  qps=900 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=18032 ok=18032 errors=0 timeouts=0 dropped=0
+latency_us mean=18126.9 p50=22330.7 p90=30702.8 p99=58230.3 p99.9=89978.3  (ok requests only)
+probe_replies received=54080 failed=26
+== prequal --probe-add-rtt 1  qps=900 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=18032 ok=18032 errors=0 timeouts=0 dropped=0
+latency_us mean=7290.6 p50=4954.6 p90=21852.1 p99=27688.2 p99.9=36024.7  (ok requests only)
+probe_replies received=54103 failed=0
+== round_robin  qps=900 seed=201
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=18032 ok=18032 errors=0 timeouts=0 dropped=0
+latency_us mean=13421.4 p50=20742.2 p90=23580.4 p99=32548.9 p99.9=58054.3  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=900 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=18028 ok=18028 errors=0 timeouts=0 dropped=0
+latency_us mean=17306.9 p50=21593.7 p90=30731.5 p99=46556.4 p99.9=72931.6  (ok requests only)
+probe_replies received=54090 failed=1
+== prequal --probe-add-rtt 1  qps=900 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=18028 ok=18028 errors=0 timeouts=0 dropped=0
+latency_us mean=7831.4 p50=5145.9 p90=22144.2 p99=35565.9 p99.9=63406.3  (ok requests only)
+probe_replies received=54088 failed=4
+== round_robin  qps=900 seed=202
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=18028 ok=18028 errors=0 timeouts=0 dropped=0
+latency_us mean=13599.9 p50=20745.4 p90=23613.5 p99=37761.8 p99.9=86844.6  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=900 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=17988 ok=17988 errors=0 timeouts=0 dropped=0
+latency_us mean=15452.0 p50=13167.2 p90=28388.7 p99=37153.7 p99.9=42727.5  (ok requests only)
+probe_replies received=53973 failed=0
+== prequal --probe-add-rtt 1  qps=900 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=17988 ok=17988 errors=0 timeouts=0 dropped=0
+latency_us mean=7352.6 p50=5034.7 p90=21836.3 p99=27594.9 p99.9=33531.8  (ok requests only)
+probe_replies received=53971 failed=1
+== round_robin  qps=900 seed=203
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=18000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=17988 ok=17988 errors=0 timeouts=0 dropped=0
+latency_us mean=13045.8 p50=20588.1 p90=23345.3 p99=25906.2 p99.9=39038.6  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1200 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=24006 ok=24006 errors=0 timeouts=0 dropped=0
+latency_us mean=20114.5 p50=22255.4 p90=38101.9 p99=54472.7 p99.9=70616.0  (ok requests only)
+probe_replies received=72016 failed=13
+== prequal --probe-add-rtt 1  qps=1200 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=24006 ok=24006 errors=0 timeouts=0 dropped=0
+latency_us mean=9239.1 p50=6787.4 p90=23180.0 p99=29584.5 p99.9=36555.1  (ok requests only)
+probe_replies received=72029 failed=0
+== round_robin  qps=1200 seed=201
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=24006 ok=24006 errors=0 timeouts=0 dropped=0
+latency_us mean=13372.2 p50=20672.2 p90=23636.1 p99=28739.5 p99.9=45161.1  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1200 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=23902 ok=23902 errors=0 timeouts=0 dropped=0
+latency_us mean=20841.1 p50=22123.8 p90=39367.2 p99=81552.4 p99.9=111068.0  (ok requests only)
+probe_replies received=71674 failed=43
+== prequal --probe-add-rtt 1  qps=1200 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=23902 ok=23902 errors=0 timeouts=0 dropped=0
+latency_us mean=9729.8 p50=7302.3 p90=23063.7 p99=33198.2 p99.9=45769.9  (ok requests only)
+probe_replies received=71720 failed=0
+== round_robin  qps=1200 seed=202
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=23902 ok=23902 errors=0 timeouts=0 dropped=0
+latency_us mean=13537.0 p50=20726.4 p90=23772.6 p99=32793.3 p99.9=57418.9  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1200 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=23905 ok=23905 errors=0 timeouts=0 dropped=0
+latency_us mean=19811.4 p50=21481.3 p90=37817.8 p99=53323.9 p99.9=65774.0  (ok requests only)
+probe_replies received=71694 failed=31
+== prequal --probe-add-rtt 1  qps=1200 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=23905 ok=23905 errors=0 timeouts=0 dropped=0
+latency_us mean=10516.5 p50=7779.6 p90=23390.4 p99=38033.5 p99.9=66195.2  (ok requests only)
+probe_replies received=71722 failed=3
+== round_robin  qps=1200 seed=203
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=24000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=23905 ok=23905 errors=0 timeouts=0 dropped=0
+latency_us mean=13366.4 p50=20631.5 p90=23730.5 p99=28876.0 p99.9=51052.1  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1600 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=32070 ok=32070 errors=0 timeouts=0 dropped=0
+latency_us mean=27653.6 p50=24984.5 p90=53053.6 p99=97260.9 p99.9=154948.3  (ok requests only)
+probe_replies received=96160 failed=67
+== prequal --probe-add-rtt 1  qps=1600 seed=201
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=32070 ok=32070 errors=0 timeouts=0 dropped=0
+latency_us mean=23548.7 p50=22534.3 p90=33848.9 p99=53565.0 p99.9=69618.0  (ok requests only)
+probe_replies received=96213 failed=12
+== round_robin  qps=1600 seed=201
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=201
+workload_generator: arrival phase done; draining requests
+requests   sent=32070 ok=32070 errors=0 timeouts=0 dropped=0
+latency_us mean=13845.5 p50=20735.9 p90=24173.9 p99=33736.9 p99.9=63667.3  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1600 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=32072 ok=32072 errors=0 timeouts=0 dropped=0
+latency_us mean=24940.5 p50=23854.4 p90=47932.5 p99=66511.4 p99.9=76111.2  (ok requests only)
+probe_replies received=96234 failed=0
+== prequal --probe-add-rtt 1  qps=1600 seed=202
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=32072 ok=32072 errors=0 timeouts=0 dropped=0
+latency_us mean=22511.0 p50=21592.2 p90=32697.6 p99=54782.7 p99.9=66570.4  (ok requests only)
+probe_replies received=96220 failed=11
+== round_robin  qps=1600 seed=202
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=202
+workload_generator: arrival phase done; draining requests
+requests   sent=32072 ok=32072 errors=0 timeouts=0 dropped=0
+latency_us mean=13809.1 p50=20722.9 p90=24099.9 p99=35255.8 p99.9=66432.0  (ok requests only)
+probe_replies received=0 failed=0
+== prequal  qps=1600 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=31868 ok=31868 errors=0 timeouts=0 dropped=0
+latency_us mean=25962.7 p50=25087.5 p90=48870.2 p99=70841.1 p99.9=91096.9  (ok requests only)
+probe_replies received=95582 failed=37
+== prequal --probe-add-rtt 1  qps=1600 seed=203
+policy=prequal servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=31868 ok=31868 errors=0 timeouts=0 dropped=0
+latency_us mean=24694.3 p50=22925.2 p90=36948.2 p99=68499.0 p99.9=92759.9  (ok requests only)
+probe_replies received=95545 failed=75
+== round_robin  qps=1600 seed=203
+policy=round_robin servers=4 logical_clients=1 duration=20s expected_requests=32000 cost_mean=1000 cost_sd=1000 seed=203
+workload_generator: arrival phase done; draining requests
+requests   sent=31868 ok=31868 errors=0 timeouts=0 dropped=0
+latency_us mean=13882.4 p50=20732.0 p90=24148.6 p99=34713.1 p99.9=66563.2  (ok requests only)
+probe_replies received=0 failed=0
+== DONE: results/netns-rtt/far10ms-highload

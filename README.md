@@ -71,6 +71,7 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
 | Adaptive probe timeout under delay and loss (Hari) | Not started | Own change that fixes what breaks under netem. See below. |
 | Network realism (Hari) | Optional, smoke test passes | `sudo bash deploy/netns_test.sh`: client, router and 4 backends in network namespaces with near/far `netem` delay, 0 failed requests. Full runs (E1, E2) not done. |
+| Prequal + RTT (branch `prequal-rtt`) | Done | `--probe-add-rtt 1` adds the client-measured probe RTT to the backend's latency before HCL ranks cold servers. Rootless test `unshare -rn --fork bash deploy/netns_rtt.sh`: far share 0.03-0.13 instead of 0.50, mean latency 44-80% lower than plain Prequal. See `docs/prequal-rtt.md`. |
 | References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
 | System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
 | Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
