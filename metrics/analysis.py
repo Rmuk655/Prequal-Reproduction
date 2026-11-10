@@ -612,6 +612,10 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
     bundle_path = Path(bundle_path)
     bundle = json.loads(bundle_path.read_text())
     if bundle.get("figure") == "7" and "trials" in bundle:
+        import sys
+        root = str(Path(__file__).resolve().parents[1])
+        if root not in sys.path:
+            sys.path.insert(0, root)   # experiments/ lives at the repo root
         from experiments.retain_results import certified_summary, summary_rows
 
         rows = summary_rows(bundle_path.parent / "summary.csv")
