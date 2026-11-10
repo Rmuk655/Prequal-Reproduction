@@ -29,6 +29,33 @@ slide("Beyond the paper",
  ["Small-fleet scaling: Figure 6 and 7 at N=9 and N=10 against the paper's 100 replicas","LL-Po(d)C for d = 1 to 10 and YARP at several probe rates, wider than the paper's d = 2","Stale-information sweep and max-probe-age sweep as separate experiments","Packet-capture analysis of probe and work traffic","Planned (Hari): Prequal under emulated delay, loss and bandwidth limits (tc netem), plus an adaptive probe timeout as the fix"],
  notes="Appendix A Linear sweep reproduced on N=10 (5 slow at 2x, 94% load, 13 lambda values, 3 seeds, calibrated alpha 46-53 ms instead of 75 ms): lambda=0 worst (p99 641 ms), mixes 0.3-0.7 about 320 ms, RIF-only 376 ms, Prequal 330 ms. Prequal beats RIF-only in every seed; the paper's claim that RIF-only beats the mixes is not reproduced at N=10; it also holds with fixed alpha 75 ms, a 150 s phase and an N=18 fleet. Checked against the NSDI'24 paper (main text and Appendix A, fetched from arXiv v1). The paper has no network-loss experiment, no d>2 sweep, no N<100 study and no stale-info or max-age sweep. Appendix A is only the Linear-rule lambda sweep (Figure 10). Probe rate, Q_RIF, pool size 16, error aversion, synchronous mode, the YARP polling match and the Linear rule are in the paper, so they are reproduction, not extension.")
 slide("Live demo",["15 s smoke run: 4 backends, antagonist, clients","2 min Prequal run at N=9, then WRR for comparison","Read p99 and errors from summary.csv","Commands: docs/demo-and-extensions.md","Rehearsal (N=9, 90% load, seed 201): Prequal p99 431 ms vs WRR 2711 ms, 0 failures; one run, one seed"])
-slide("Routed deployment (in progress)",["Client, router and 4 backends in Linux network namespaces joined by bridges; near path 0.5 ms, far path 10 ms one way (tc netem)","Smoke test (deploy/netns_test.sh, 10 s at 200 qps, 2 runs): 1977/1977 requests ok for Prequal, round robin and RIF-only; 2 hops via the router","Finding: Prequal's probe latency is the backend's own estimate, so it does not see network RTT; it still sent about 50% of queries to the far backends","Next (optional): delay sweep 5-40 ms at 0.7 load, and a 'Prequal + RTT' variant that adds the measured probe RTT","Future work: error aversion (sinkholing), Docker packaging"],notes="Short smoke test at low load, not a result. Plan: docs/extension-routed-deployment.md. Update this slide with E1/E2 results if they finish before the evaluation; add ip-netns(8), tc-netem(8) and the CS3530 routing lab to References then.")
-slide("References",["B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, Load is not what you should balance: Introducing Prequal, NSDI 2024","M. Mitzenmacher, The Power of Two Choices in Randomized Load Balancing, IEEE TPDS 2001","L. Suresh, M. Canini, S. Schmid, A. Feldmann, C3: Cutting Tail Latency in Cloud Data Stores via Adaptive Replica Selection, NSDI 2015"])
+def netns_slide():
+    s=P.slides.add_slide(P.slide_layouts[5]); s.shapes.title.text="Routed deployment: Prequal over an emulated network"
+    s.shapes.title.text_frame.paragraphs[0].font.size=Pt(30)
+    pic=s.shapes.add_picture("figures/design/netns.png",Inches(0.4),Inches(1.35)); k=min(Inches(6.2)/pic.width,Inches(3.9)/pic.height)
+    pic.width=int(pic.width*k); pic.height=int(pic.height*k)
+    rows=[("Policy","Requests ok","p99 run 1 / 2 (ms)","Far share"),
+          ("Prequal","1977/1977","26.1 / 28.5","0.53"),
+          ("Round robin","1977/1977","25.4 / 27.9","0.50"),
+          ("RIF-only (Linear, λ=1)","1977/1977","179* / 34.3","0.47")]
+    t=s.shapes.add_table(len(rows),4,Inches(6.9),Inches(1.45),Inches(6.0),Inches(2.0)).table
+    for c,w in enumerate((2.2,1.3,1.5,1.0)): t.columns[c].width=Inches(w)
+    for r,row in enumerate(rows):
+        for c,v in enumerate(row):
+            cell=t.cell(r,c); cell.text=v; cell.text_frame.paragraphs[0].font.size=Pt(15); cell.text_frame.paragraphs[0].font.bold=(r==0)
+    def text(x,y,w,h,lines,size):
+        tf=s.shapes.add_textbox(x,y,w,h).text_frame; tf.word_wrap=True
+        for i,(b,bold) in enumerate(lines):
+            p=tf.paragraphs[0] if i==0 else tf.add_paragraph(); p.text=b; p.font.size=Pt(size); p.font.bold=bold; p.space_after=Pt(6)
+    text(Inches(6.9),Inches(3.55),Inches(6.0),Inches(1.6),[
+        ("Ping h1 to near / far: RTT 1.3 / 20.9 ms; traceroute: 2 hops via r1; netem drops: 0",False),
+        ("deploy/netns_test.sh, 4 backends, 10 s at 200 qps, seed 201, run twice. Far share is from run 1. *179 ms did not repeat (WSL noise). Smoke test at low load, not a result.",False)],13)
+    text(Inches(0.4),Inches(5.4),Inches(12.5),Inches(1.9),[
+        ("Finding: Prequal is RTT-blind. The probe's latency is the backend's own estimate, so the extra 20 ms network RTT is invisible and about half the queries still go to the far backends.",True),
+        ("Future work: add the client-measured probe RTT before HCL ranks cold servers ('Prequal + RTT'), and sweep the far delay from 5 to 40 ms at 0.7 load.",False)],17)
+    s.notes_slide.notes_text_frame.text=("Linux network namespaces, veth pairs and bridges on one host; r1 forwards between three subnets; tc netem sets the per-path delay. "
+        "Run 2: Prequal far share 0.50. Probe latency source: load_balancer/include/probe.h:13. Plan and full numbers: docs/extension-routed-deployment.md. "
+        "Live demo: sudo bash deploy/netns_test.sh (comes up in about 1 s).")
+netns_slide()
+slide("References",["B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, Load is not what you should balance: Introducing Prequal, NSDI 2024","M. Mitzenmacher, The Power of Two Choices in Randomized Load Balancing, IEEE TPDS 2001","L. Suresh, M. Canini, S. Schmid, A. Feldmann, C3: Cutting Tail Latency in Cloud Data Stores via Adaptive Replica Selection, NSDI 2015","ip-netns(8), Linux manual page: network namespace management (iproute2)","tc-netem(8), Linux manual page: network emulator for delay, loss and rate (iproute2)"])
 P.save("docs/slides/prequal-presentation.pptx")

@@ -1,0 +1,9 @@
+digraph G { rankdir=TB; node [shape=box, style="rounded,filled", fillcolor="#eef4ff", fontname=Helvetica]; edge [fontname=Helvetica, fontsize=10, dir=none];
+H1 [label="ns h1: workload_generator\n(clients + Prequal)\n10.0.1.10"];
+BR1 [label="bridge br1  10.0.1.0/24", shape=ellipse, fillcolor="#e0e0e0"];
+R1 [label="ns r1: router (ip_forward=1)\n10.0.1.254 | 10.0.2.1 | 10.0.3.1", fillcolor="#fff3c4"];
+BR2 [label="bridge br2  10.0.2.0/24\nnear: netem 0.5 ms one way", shape=ellipse, fillcolor="#e3f6e3"];
+BR3 [label="bridge br3  10.0.3.0/24\nfar: netem 10 ms one way", shape=ellipse, fillcolor="#fde2e2"];
+B1 [label="ns b1: backend\n10.0.2.11"]; B2 [label="ns b2: backend\n10.0.2.12"];
+B3 [label="ns b3: backend\n10.0.3.11"]; B4 [label="ns b4: backend\n10.0.3.12"];
+H1->BR1 [label=" veth"]; BR1->R1; R1->BR2; R1->BR3; BR2->B1; BR2->B2; BR3->B3; BR3->B4; }
