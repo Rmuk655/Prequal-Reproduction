@@ -402,7 +402,6 @@ def analyze_trial(trial, output, pool_size=None):
         report["phases"].append(item)
         fig.suptitle(f'{phase["policy"]}, {phase["load"]:.0%}, seed {trial["seed"]}; diagnostic run')
         fig.savefig(output / f'{phase["policy"]}-{phase["load"]:g}-diagnostics.png', dpi=150)
-        fig.savefig(output / f'{phase["policy"]}-{phase["load"]:g}-pool-routing.png', dpi=150)
         plt.close(fig)
         phases[index] = None
     (output / "transport-pool-summary.json").write_text(json.dumps(report, indent=2) + "\n")

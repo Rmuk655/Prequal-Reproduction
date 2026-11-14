@@ -67,13 +67,15 @@ Course rules (`ProjectOrientation.pdf`): a networked-software project, where a r
 | Figure 6 and Figure 7 reproduction | Done | N=100 on shared cores, plus small fleets: Figure 6 at N=9 and N=10, Figure 7 at N=9 and N=10. Plots are in `figures/`. |
 | Small-fleet sensitivity runs (pool size, probe rate, Q_RIF, max probe age) | Done | Ran on the IITH AI server. See `docs/experiments.md`, section "Small-fleet runs on the IITH AI server". |
 | Network analysis (packet-capture charts) | Done | In `figures/network-analysis/`. |
-| Extension (Hari) | Optional, plan ready | Routed multi-hop deployment with per-path `netem` delay; Prequal probes are blind to network RTT, optional "Prequal + RTT" variant. Plan: `docs/extension-routed-deployment.md`. |
-| Docker deployment (Hari) | Not started | `docker/` files are empty. See below. |
+| Extension (Hari) | Optional, plan ready | Routed multi-hop deployment with per-path `netem` delay; the hping3 cross-traffic run is done (`deploy/netns_crosstraffic.sh`; mild congestion, no failures; results on slide 8). Plan: `docs/extension-routed-deployment.md`. |
+| Docker deployment (Hari) | Not started | No `docker/` files yet. See below. |
 | Adaptive probe timeout under delay and loss (Hari) | Not started | Own change that fixes what breaks under netem. See below. |
 | Network realism (Hari) | Optional, smoke test passes | `sudo bash deploy/netns_test.sh`: client, router and 4 backends in network namespaces with near/far `netem` delay, 0 failed requests. Full runs (E1, E2) not done. |
 | References section | Done | At the end of `docs/design.md` (Prequal NSDI'24, Power of Two Choices, C3). Add it to the report and slides too. |
 | System design material (block diagram, pseudocode, flow chart) | Done | `docs/design.md`: probe pool, HCL selection, async probing, request path, References. |
-| Live demo and presentation | To do | Final evaluation is a live presentation and demo. |
+| Presentation | Draft | `docs/slides/presentation.md` (10 slides, rubric order). The PDF follows after review. |
+| Figure 6 and 7 rerun, N=100, seeds 301-303 | Done | Laptop WSL (the IITH server has cgroup v1 only). Fig 6: 6,991,112 requests in 8.6 h; Fig 7: 8,069,445 requests in 8.1 h. Plots `figures/*-n100-s301-303.png`; run statistics in `docs/stats/`. |
+| Live demo | To do | Final evaluation is a live presentation and demo. |
 
 ### Beyond the paper
 
@@ -95,7 +97,7 @@ Implement error aversion in `load_balancer/` so a replica that fails fast but re
 
 #### Hari: deployment
 
-Fill in `docker/Dockerfile.backend`, `docker/Dockerfile.load-balancer` and `docker/docker-compose.yml`: N backends and the clients on one bridge network, a mounted `results/` volume, and a single command that runs a small Figure 6 or 7 sweep. Other places to deploy, from simplest to most realistic:
+Create `docker/Dockerfile.backend`, `docker/Dockerfile.load-balancer` and `docker/docker-compose.yml`: N backends and the clients on one bridge network, a mounted `results/` volume, and a single command that runs a small Figure 6 or 7 sweep. Other places to deploy, from simplest to most realistic:
 
 - Linux network namespaces or Mininet on one host, with no Docker needed (needs root).
 - Several VMs (VirtualBox, Multipass or QEMU) on one machine.
@@ -134,7 +136,7 @@ sudo tc qdisc del dev lo root
 
 Settings to run: delay 1, 10 and 50 ms (each packet is delayed once per direction, so the round trip is twice that), loss 0, 0.1% and 1%, and one rate limit (for example `rate 10mbit`), plus the plain localhost baseline. Probes use a 200 ms timeout and requests a 5 s timeout, so record the probe timeout counts, p99 latency and error rate from `summary.csv`. Deliverables: the results, a figure (p99 against delay and loss, Prequal against the baseline), and a section in `docs/experiments.md` with the exact commands used.
 
-Not yet tested: WSL2 kernels often lack the `sch_netem` module. If the `tc` command fails, run it on a Linux VM (VirtualBox, Multipass) or use Linux network namespaces with veth pairs. The IITH AI server has no root, so it cannot apply netem.
+Tested 2026-11-06: `sch_netem` works on the laptop's WSL2 kernel (6.18) and on the IITH server. The server has no passwordless root, so there use the rootless method `unshare -rn` (see `docs/extension-routed-deployment.md`); on the laptop `sudo bash deploy/netns_test.sh` runs the whole smoke test.
 
 #### Hari: adaptive probe timeout (own extension, after the netem runs)
 
@@ -255,11 +257,7 @@ mini_prequal/
 │   └── src/
 │       ├── main.cpp
 │       ├── rif_tracker.cpp
-│       ├── work.cpp
-│       └── handlers/
-│           ├── work.cpp
-│           ├── probe.cpp
-│           └── health.cpp
+│       └── work.cpp
 │
 ├── load-balancer/             # client-side LB library
 │   ├── CMakeLists.txt
@@ -300,38 +298,25 @@ mini_prequal/
 │   ├── CMakeLists.txt
 │   └── src/
 │       ├── main.cpp
-│       ├── cpu_load.cpp
 │       └── workload_patterns.cpp
 │
 ├── metrics/
 │   ├── CMakeLists.txt
-│   ├── include/
-│   │   └── recorder.h
-│   ├── src/
-│   │   └── collector.cpp
 │   └── analysis.py
 │
 ├── experiments/
 │   ├── configs/
 │   │   ├── baseline.yaml
-│   │   ├── antagonist_load.yaml
-│   │   ├── heterogeneous_servers.yaml
-│   │   ├── load_ramp.yaml     # paper Fig 6
-│   │   ├── probe_rate.yaml    # paper Fig 8
-│   │   └── rif_quantile.yaml  # paper Fig 9
+│   │   └── load_ramp.yaml     # paper Fig 6
 │   └── run_experiment.py
 │
 ├── tests/
 │   ├── CMakeLists.txt
 │   └── unit/
 │       ├── test_probe_pool.cpp
-│       ├── test_reuse_budget.cpp
-│       └── test_latency_estimator.cpp
+│       └── test_reuse_budget.cpp
 │
-├── docker/                    # optional
-│   ├── Dockerfile.backend
-│   ├── Dockerfile.load-balancer
-│   └── docker-compose.yml
+└── docker/                    # planned, not started
 │
 ├── docs/
 │   ├── architecture.md

@@ -18,3 +18,7 @@ __pycache__/
 # Local virtualenv and personal notes
 .venv/
 docs/plan.md
+
+# Local presentation source images (copies live in figures/design/)
+/*.jpeg
+/*.pdf

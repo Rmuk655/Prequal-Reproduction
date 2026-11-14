@@ -679,7 +679,7 @@ class AnalysisTests(unittest.TestCase):
                                  latency_window_s=2, cpu_window_s=10, minimum_load=0)
         plot.assert_called_once_with(manifest, path.parent, combine_seeds=False,
                                      latency_window_s=2, reference_time=False,
-                                     cpu_window_s=10, minimum_load=0)
+                                     cpu_window_s=10, minimum_load=0, smooth_windows=1)
 
 
 if __name__ == "__main__":

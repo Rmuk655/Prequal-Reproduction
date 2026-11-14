@@ -285,6 +285,34 @@ def figure6_latency_windows(manifest, trial_indices, window_s):
     return result
 
 
+def coarsen_points(points, k):
+    """Display smoothing: average each run of k consecutive windows of the same phase."""
+    if k <= 1:
+        return points
+    groups, current = [], []
+    for point in points:
+        if current and (len(current) == k or point["policy"] != current[0]["policy"]
+                        or point["load"] != current[0]["load"]
+                        or abs(point["start_s"] - current[-1]["end_s"]) > 1e-6):
+            groups.append(current)
+            current = []
+        current.append(point)
+    if current:
+        groups.append(current)
+    result = []
+    for rows in groups:
+        point = {**rows[0], "end_s": rows[-1]["end_s"],
+                 "requests": sum(row["requests"] for row in rows)}
+        for key, value in rows[0].items():
+            if isinstance(value, bool):
+                point[key] = any(row[key] for row in rows)
+            elif key.endswith(("_us", "_us_min", "_us_max", "errors_per_s",
+                               "errors_per_s_min", "errors_per_s_max")):
+                point[key] = sum(row[key] for row in rows) / len(rows)
+        result.append(point)
+    return result
+
+
 def packing_validation_note(manifest):
     return ("Scaling UNVALIDATED: packing preflight not run"
             if manifest.get("packing_preflight", {}).get("status") == "skipped" else "")
@@ -292,7 +320,8 @@ def packing_validation_note(manifest):
 
 def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
                  combine_seeds=False, latency_window_s=1, reference_time=False,
-                 cpu_window_s=None, minimum_load=0, latency_points=None, cpu_points=None):
+                 cpu_window_s=None, minimum_load=0, latency_points=None, cpu_points=None,
+                 smooth_windows=1):
     import matplotlib.pyplot as plt
     from matplotlib.colors import LinearSegmentedColormap
     from matplotlib.ticker import FixedLocator, FuncFormatter, MultipleLocator
@@ -309,13 +338,14 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
               if latency_points is None else latency_points)
     points = [p for p in points if p["start_s"] >= start_s and p["end_s"] <= end_s]
     factor = manifest.get("timing", {}).get("factor", 1) if reference_time else 1
-    times = [(p["start_s"] + p["end_s"] - 2 * start_s) / 2 / factor for p in points]
-    fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
-    fig.subplots_adjust(left=.14, right=.88, top=.82, bottom=.11, hspace=.65)
     with (output / f"{plot_name}-latency-windows.csv").open("w") as stream:
         writer = csv.DictWriter(stream, fieldnames=list(points[0]))
         writer.writeheader()
         writer.writerows(points)
+    raw_points, points = points, coarsen_points(points, smooth_windows)
+    times = [(p["start_s"] + p["end_s"] - 2 * start_s) / 2 / factor for p in points]
+    fig, axes = plt.subplots(3, 1, figsize=(8, 10), sharex=True)
+    fig.subplots_adjust(left=.14, right=.88, top=.82, bottom=.11, hspace=.65)
     for name, color in zip(QUANTILES, ("#ff4444", "#66bb44", "#4488ff", "#aa44ff")):
         label = "p99.9" if name == "p999" else name
         axes[0].plot(times, [p[name + "_us"] / factor for p in points],
@@ -431,8 +461,9 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
     if "timing" in manifest:
         units = "reference time (wall-clock / scale)" if reference_time else "actual wall-clock latency"
         title += f'\nTime-scaled variant: {manifest["timing"]["factor"]:.3g}x; {units}'
-    title += (f'\nLatency windows: {latency_window_s / factor:g} displayed s; '
-              f'CPU windows: {window_s / factor:g} displayed s')
+    title += (f'\nLatency windows: {latency_window_s / factor:g} displayed s'
+              + (f' (plotted as means of {smooth_windows})' if smooth_windows > 1 else '')
+              + f'; CPU windows: {window_s / factor:g} displayed s')
     validation_note = packing_validation_note(manifest)
     if validation_note:
         title += "\n" + validation_note
@@ -460,9 +491,9 @@ def plot_figure6(manifest, output, trial_index=0, plot_name="figure6",
                 "trial_index": trial_index, "plot_name": plot_name,
                 "combine_seeds": combine_seeds, "latency_window_s": latency_window_s,
                 "reference_time": reference_time, "cpu_window_s": window_s,
-                "minimum_load": minimum_load,
+                "minimum_load": minimum_load, "smooth_windows": smooth_windows,
             },
-            "latency_points": points, "cpu_points": samples,
+            "latency_points": raw_points, "cpu_points": samples,
         }, stream, allow_nan=False, separators=(",", ":"))
         stream.write("\n")
 
@@ -648,7 +679,7 @@ def replot_saved(bundle_path, output, figure7_max_ms="saved"):
 
 def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
             latency_window_s=None, reference_time=None, cpu_window_s=None, minimum_load=None,
-            figure7_max_ms="focus"):
+            figure7_max_ms="focus", smooth_windows=1):
     manifest_path = Path(manifest_path).resolve()
     with manifest_path.open() as stream:
         manifest = json.load(stream)
@@ -690,12 +721,14 @@ def analyze(manifest_path, plots=True, output=None, combine_seeds=None,
             minimum_load = .5 if any(p["load"] >= .5 for p in manifest["trials"][0]["phases"]) else 0
         plot_figure6(manifest, output, combine_seeds=combine_seeds,
                      latency_window_s=latency_window_s, reference_time=reference_time,
-                     cpu_window_s=cpu_window_s, minimum_load=minimum_load)
+                     cpu_window_s=cpu_window_s, minimum_load=minimum_load,
+                     smooth_windows=smooth_windows)
         if len(manifest["trials"]) > 1 and not combine_seeds:
             for index, trial in enumerate(manifest["trials"]):
                 plot_figure6(manifest, output, index, f'figure6-seed{trial["seed"]}',
                              latency_window_s=latency_window_s, reference_time=reference_time,
-                             cpu_window_s=cpu_window_s, minimum_load=minimum_load)
+                             cpu_window_s=cpu_window_s, minimum_load=minimum_load,
+                             smooth_windows=smooth_windows)
     else:
         reference_time = True if reference_time is None else reference_time
         factor = manifest.get("timing", {}).get("factor", 1)
@@ -741,6 +774,8 @@ if __name__ == "__main__":
                              "saved replot bundles retain their original view)")
     parser.add_argument("--cpu-window-seconds", type=float,
                         help="Figure 6 wall-clock CPU window (default: one reference second)")
+    parser.add_argument("--smooth-windows", type=int, default=1,
+                        help="Figure 6: plot means of this many consecutive latency windows (default: 1)")
     parser.add_argument("--minimum-load", type=float,
                         help="Figure 6 display cutoff (default: .5 when present; 0 shows all lead-ins)")
     args = parser.parse_args()
@@ -760,4 +795,5 @@ if __name__ == "__main__":
         analyze(args.manifest, output=args.out, combine_seeds=args.combine_seeds,
                 latency_window_s=args.latency_window_seconds, reference_time=args.reference_time,
                 cpu_window_s=args.cpu_window_seconds, minimum_load=args.minimum_load,
-                figure7_max_ms=getattr(args, "figure7_max_ms", "focus"))
+                figure7_max_ms=getattr(args, "figure7_max_ms", "focus"),
+                smooth_windows=args.smooth_windows)

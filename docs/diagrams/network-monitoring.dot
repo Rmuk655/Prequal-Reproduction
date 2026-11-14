@@ -1,0 +1,11 @@
+digraph G { rankdir=LR; node [shape=box, style="rounded,filled", fontname=Helvetica, fillcolor="#eef4ff"]; edge [fontname=Helvetica, fontsize=10];
+subgraph cluster_sut { label="System under test (unchanged, no instrumentation)"; style=rounded;
+ C [label="Client process\n(router + policy)"]; B [label="100 backend replicas\n(cgroup CPU quotas)", fillcolor="#e3f6e3"];
+ LO [label="Loopback interface lo\nTCP sockets", shape=ellipse, fillcolor="#fff7d6"];
+ C->LO [label="QUERY / PROBE"]; LO->B; B->LO [label="replies / TELEMETRY", style=dashed]; LO->C [style=dashed]; }
+subgraph cluster_mon { label="External monitor (separate processes)"; style=rounded;
+ TD [label="tcpdump (cap_net_raw copy)\n10 s or 100k packets\nat 70% load, mid-window", fillcolor="#fde2e2"];
+ PC [label="pcap file", shape=cylinder, fillcolor="#ffe9c7"];
+ TS [label="TShark + Lua dissector\nprequal_rpc.lua\n(QUERY, PROBE, TELEMETRY)"];
+ AN [label="analyze_network.py\ncounts, rates, ratios, plots", fillcolor="#e8e3f6"]; }
+LO->TD [label="passive copy", color="#c0392b", penwidth=2]; TD->PC; PC->TS [label="offline"]; TS->AN; }

@@ -56,7 +56,7 @@ Goal: repeat a short run under delay, loss and a bandwidth limit and compare wit
 
 Problem (paper, sinkholing): a backend that fails every request fast reports low RIF and low latency, so Prequal sends it more traffic. `load_balancer/src/policies/prequal.cpp` already skips servers marked unhealthy (`unhealthy_after = 3` consecutive errors, then a 1 s cooldown). That is coarse: a server failing 50% of requests is never marked unhealthy because successes reset the count.
 
-Design (from `docs/plan.md` section 5.2):
+Design (not implemented; the file and function names below are the code it would touch):
 
 1. **Fault injection in the backend** (it has no error flag yet; `backend/src/main.cpp` usage lists none): add `--error-rate p`. In the work path draw `uniform(0,1) < p` from a seeded RNG and reply with an error status immediately, without doing the work. Probes must still be answered normally. Add a unit or integration test in `backend/tests/`.
 2. **Error signal in the client** (`load_balancer/include/server_state.h`, `src/server_state.cpp`): add a per-server EWMA of failures, updated in `on_complete(server, latency_us, ok, ...)` (alpha 0.2, same style as the latency EWMA), and `double error_ewma(int server) const`.
