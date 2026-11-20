@@ -38,7 +38,7 @@ Config metrics (probing)
 
 ## Baseline policies
 Required: random, round_robin, wrr, least_loaded, ll_po2c, prequal (async and sync).
-Optional, add only if time permits (paper Fig 7 also compares these): Linear, C3, Yarp-Po2C. Currently out of scope.
+Optional (paper Fig 7 also compares these): Linear, C3, Yarp-Po2C. All three are implemented.
 
 ## Data structures
 

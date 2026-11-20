@@ -202,7 +202,7 @@ def plot_overlays(data, output, bin_seconds):
             ax.ticklabel_format(axis="both", style="plain", useOffset=False)
     fig.legend(handles=[Patch(facecolor="red", alpha=.18,
                               label="Antagonist ON: sampled synthetic capacity reduction")],
-               loc="outside lower center")
+               loc="lower center", ncol=1, bbox_to_anchor=(0.5, -0.02))
     fig.suptitle(f"Live capture -> TShark + Lua -> routing/capacity overlay ({bin_seconds:g}s bins)\n"
                  "Blue: packet evidence. Red: internal capacity metrics. "
                  "Sequential runs; same seed, not synchronized transitions.\n"
