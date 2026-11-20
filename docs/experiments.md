@@ -56,7 +56,7 @@ cache validity, WRR report validity, request deadlines, antagonist ON/OFF, phase
 stretched by one factor so a backend with a smaller CPU share behaves like a full-speed one:
 `(paper_qps_per_server) / (calibrated_qps_per_server)`, with the paper's 5600 QPS at 75% load over 100
 servers as the anchor. CPU quotas, work cost, pool size, probes per query and antagonist severity do not
-change. Factors used: about 17x (Fig 6, N=100), 18.6x (Fig 7, N=100), 1.1x (N=9/10). All reported
+change. Factors used: 18.5x (Fig 6, N=100), 16.8x (Fig 7, N=100), 1.1x (N=9/10). All reported
 latencies are in reference time (wall time / factor); a request slower than the 5 s reference deadline
 counts as a failure and is charged the deadline in the percentiles. Warmup is excluded.
 
