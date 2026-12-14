@@ -2,6 +2,11 @@
 
 A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy from the NSDI '24 paper (paper and slides in `docs/paper/`), with real client, backend and antagonist-controlled processes talking over TCP, and an experiment runner that regenerates the paper's Figure 6 and Figure 7 plus small-fleet and network-analysis experiments.
 
+## Results
+
+- p99 latency 88% below round-robin (1,603 ms to 196 ms) and 64% below power-of-two-choices at 130% load, measured in real-process runs (client, backend and antagonist processes over TCP).
+- Two choices cut mean p99 by 39-74% versus one; more choices help little (`docs/experiments.md`).
+
 ## What it does
 
 - Each client process owns its load balancer and a private asynchronous probe pool (max 16 probes, reuse budget, RIF++ on reuse, hot-cold lexicographic selection).
