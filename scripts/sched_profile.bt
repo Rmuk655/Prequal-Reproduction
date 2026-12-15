@@ -1,0 +1,80 @@
+// Scheduler profile of the backend (replica) processes.
+//
+// Every backend thread keeps the process name "backend_server", so the filter
+// is on the thread comm. Quantities, all in microseconds:
+//   runq   run-queue latency: time from becoming runnable (wakeup, or being
+//          preempted while still runnable) until the thread is switched in.
+//   offcpu off-CPU time: time from being switched out (for any reason:
+//          blocking, sleeping, preemption, CFS quota throttling) until the
+//          thread is switched in again. It includes the run-queue wait.
+//   per-backend on-CPU and run-queue totals, keyed by backend process id,
+//          to show how evenly the policy spreads work over the replicas.
+//
+// Raw tracepoints with BTF task_struct casts are used instead of
+// tracepoint:sched:* args, because those need kernel headers, which WSL2
+// kernels do not ship.
+//   sched_switch(bool preempt, task_struct *prev, task_struct *next, uint prev_state)
+//   sched_wakeup(task_struct *p), sched_wakeup_new(task_struct *p)
+// Run as root:  bpftrace -f json scripts/sched_profile.bt
+// Stop with SIGINT; the maps are printed on exit.
+
+rawtracepoint:sched_wakeup,
+rawtracepoint:sched_wakeup_new
+{
+	$t = (struct task_struct *)arg0;
+	if ($t->comm == "backend_server") {
+		@qstart[$t->pid] = nsecs;
+	}
+}
+
+rawtracepoint:sched_switch
+{
+	$prev = (struct task_struct *)arg1;
+	$next = (struct task_struct *)arg2;
+
+	if ($prev->comm == "backend_server") {
+		$on = @onstart[$prev->pid];
+		if ($on != 0) {
+			@oncpu_by_backend_us[$prev->tgid] = sum((nsecs - $on) / 1000);
+			delete(@onstart[$prev->pid]);
+		}
+		// Preempted, or switched out while still TASK_RUNNING: the thread
+		// goes straight back on the run queue.
+		if (arg0 != 0 || arg3 == 0) {
+			@qstart[$prev->pid] = nsecs;
+			@preempted = count();
+		} else {
+			@blocked = count();
+		}
+		@offstart[$prev->pid] = nsecs;
+	}
+
+	if ($next->comm == "backend_server") {
+		$tid = $next->pid;
+		@onstart[$tid] = nsecs;
+		$q = @qstart[$tid];
+		if ($q != 0) {
+			$us = (nsecs - $q) / 1000;
+			@runq_us = hist($us);
+			@runq_fine_us = lhist($us, 0, 1000, 10);
+			@runq_coarse_us = lhist($us, 0, 100000, 1000);
+			@runq_total_us = sum($us);
+			@runq_by_backend_us[$next->tgid] = sum($us);
+			delete(@qstart[$tid]);
+		}
+		$o = @offstart[$tid];
+		if ($o != 0) {
+			$us2 = (nsecs - $o) / 1000;
+			@offcpu_us = hist($us2);
+			@offcpu_total_us = sum($us2);
+			delete(@offstart[$tid]);
+		}
+	}
+}
+
+END
+{
+	clear(@qstart);
+	clear(@offstart);
+	clear(@onstart);
+}

@@ -27,26 +27,39 @@ void RifTracker::complete(uint32_t admission_rif, uint64_t latency_us, Clock::ti
 }
 
 wire::ProbeResp RifTracker::probe(Clock::time_point now) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  expire(now);
-  // Idle has no admission bucket of its own: a lone query would be admitted at RIF 1.
-  const uint32_t target = std::max(1u, rif_);
-  uint32_t distance = std::numeric_limits<uint32_t>::max();
-  std::vector<uint64_t> latencies;
-  // Keep only the nearest admission-RIF bucket, pooling both sides on a tie.
-  for (const auto& sample : samples_) {
-    const uint32_t d = sample.rif > target ? sample.rif - target : target - sample.rif;
-    if (d < distance) { distance = d; latencies.clear(); }
-    if (d == distance) latencies.push_back(sample.latency);
+  // Reused per thread so a probe does not allocate; only the copy runs under the lock.
+  thread_local std::vector<uint64_t> latencies;
+  latencies.clear();
+  uint32_t rif;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    expire(now);
+    rif = rif_;
+    // Idle has no admission bucket of its own: a lone query would be admitted at RIF 1.
+    const uint32_t target = std::max(1u, rif_);
+    uint32_t distance = std::numeric_limits<uint32_t>::max();
+    // Keep only the nearest admission-RIF bucket, pooling both sides on a tie.
+    for (const auto& sample : samples_) {
+      const uint32_t d = sample.rif > target ? sample.rif - target : target - sample.rif;
+      if (d < distance) { distance = d; latencies.clear(); }
+      if (d == distance) latencies.push_back(sample.latency);
+    }
+    if (latencies.empty()) {
+      if (!retain_latency_) return {rif_, 0};
+      return {rif_, last_estimate_ ? last_estimate_ : last_completion_, true};
+    }
   }
-  if (latencies.empty()) {
-    if (!retain_latency_) return {rif_, 0};
-    return {rif_, last_estimate_ ? last_estimate_ : last_completion_, true};
-  }
-  std::sort(latencies.begin(), latencies.end());
+  // Median outside the lock in O(n): the same two middle elements a full sort gives.
   const auto n = latencies.size();
-  const uint64_t low = latencies[(n - 1) / 2], high = latencies[n / 2];
-  last_estimate_ = low + (high - low) / 2;
-  return {rif_, last_estimate_};
+  const auto mid = latencies.begin() + n / 2;
+  std::nth_element(latencies.begin(), mid, latencies.end());
+  const uint64_t high = *mid;
+  const uint64_t low = n % 2 ? high : *std::max_element(latencies.begin(), mid);
+  const uint64_t estimate = low + (high - low) / 2;
+  if (retain_latency_) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    last_estimate_ = estimate;
+  }
+  return {rif, estimate};
 }
 }

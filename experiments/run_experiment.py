@@ -21,6 +21,10 @@ import uuid
 
 import yaml
 
+# Run as `python experiments/run_experiment.py`, the repo root is not on sys.path;
+# add it so the `experiments.*` imports below resolve.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 
 ROOT = Path(__file__).resolve().parents[1]
 RAMP_LOADS = [.75, .83, .93, 1.03, 1.14, 1.27, 1.41, 1.57, 1.74]

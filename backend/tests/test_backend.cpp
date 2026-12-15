@@ -4,10 +4,16 @@
 #include "wire.h"
 #include "work.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <limits>
+#include <random>
 #include <thread>
+#include <utility>
+#include <vector>
 #include <unistd.h>
 
 namespace {
@@ -145,6 +151,87 @@ TEST(retained_latency_without_earlier_probe_uses_last_completion) {
   const auto stale = tracker.probe(now + std::chrono::milliseconds(101));
   CHECK_EQ(stale.latency_us, 300u);
   CHECK(stale.latency_stale);
+}
+
+namespace {
+// The earlier probe(): nearest admission-RIF bucket, full sort, mean of the two middle values.
+uint64_t sorted_bucket_median(const std::vector<std::pair<uint32_t, uint64_t>>& samples,
+                              uint32_t rif) {
+  const uint32_t target = std::max(1u, rif);
+  uint32_t distance = std::numeric_limits<uint32_t>::max();
+  std::vector<uint64_t> latencies;
+  for (const auto& [sample_rif, latency] : samples) {
+    const uint32_t d = sample_rif > target ? sample_rif - target : target - sample_rif;
+    if (d < distance) { distance = d; latencies.clear(); }
+    if (d == distance) latencies.push_back(latency);
+  }
+  if (latencies.empty()) return 0;
+  std::sort(latencies.begin(), latencies.end());
+  const auto n = latencies.size();
+  const uint64_t low = latencies[(n - 1) / 2], high = latencies[n / 2];
+  return low + (high - low) / 2;
+}
+}
+
+TEST(rif_probe_median_matches_full_sort_on_random_data) {
+  std::mt19937_64 rng(42);
+  for (const size_t size : {0u, 1u, 2u, 3u, 4u, 7u, 100u, 101u, 1000u, 4095u, 4096u}) {
+    for (int round = 0; round < 5; ++round) {
+      backend::RifTracker tracker(std::chrono::seconds(60));
+      const auto now = backend::RifTracker::Clock::now();
+      std::vector<std::pair<uint32_t, uint64_t>> samples;
+      // Few distinct values in odd rounds so duplicates sit on the median.
+      const uint64_t span = round % 2 ? 5 : std::numeric_limits<uint64_t>::max();
+      for (size_t i = 0; i < size; ++i) {
+        // Round 0 keeps one bucket; later rounds spread samples over RIF 1-5.
+        const uint32_t rif = round == 0 ? 1 : 1 + rng() % 5;
+        const uint64_t latency = rng() % span;
+        tracker.admit();
+        tracker.complete(rif, latency, now);
+        samples.push_back({rif, latency});
+      }
+      const uint32_t queued = round % 4;
+      for (uint32_t i = 0; i < queued; ++i) tracker.admit();
+      const auto resp = tracker.probe(now);
+      CHECK_EQ(resp.rif, queued);
+      CHECK_EQ(resp.latency_us, sorted_bucket_median(samples, queued));
+    }
+  }
+}
+
+TEST(rif_concurrent_admit_complete_probe_keeps_counts_consistent) {
+  backend::RifTracker tracker(std::chrono::seconds(60), true);
+  constexpr int kWorkers = 4, kOps = 20000;
+  std::atomic<bool> done{false};
+  std::atomic<int> bad_probes{0}, probes{0};
+  std::thread prober([&] {
+    while (!done.load()) {
+      const auto resp = tracker.probe();
+      if (resp.rif > kWorkers || (resp.latency_us && (resp.latency_us < 10 || resp.latency_us > 1000)))
+        bad_probes.fetch_add(1);
+      probes.fetch_add(1);
+    }
+  });
+  std::vector<std::thread> workers;
+  std::atomic<int> bad_admits{0};
+  for (int w = 0; w < kWorkers; ++w)
+    workers.emplace_back([&, w] {
+      for (int i = 0; i < kOps; ++i) {
+        const uint32_t rif = tracker.admit();
+        if (rif < 1 || rif > kWorkers) bad_admits.fetch_add(1);
+        tracker.complete(rif, 10 + (i * 7 + w) % 991);
+      }
+    });
+  for (auto& t : workers) t.join();
+  done = true;
+  prober.join();
+  CHECK_EQ(bad_admits.load(), 0);
+  CHECK_EQ(bad_probes.load(), 0);
+  CHECK(probes.load() > 0);
+  const auto final_resp = tracker.probe();
+  CHECK_EQ(final_resp.rif, 0u);
+  CHECK(final_resp.latency_us >= 10 && final_resp.latency_us <= 1000);
+  CHECK_EQ(tracker.admit(), 1u);
 }
 
 TEST(stale_probe_wire_marker_roundtrips_and_rejects_malformed_extensions) {

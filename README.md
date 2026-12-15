@@ -65,6 +65,35 @@ All numbers below come from `docs/experiments.md`, `docs/stats/runs.csv` and `do
 
 N=100 runs pack about 13 backends per core under cgroup CPU quotas and scale all timers by a calibrated factor; see "Shared cores with CPU quotas" and "Time scaling and calibration" in `docs/experiments.md`.
 
+RIF tracker probe path: `probe()` now copies the nearest bucket's latencies under the lock and finds the median outside it with `std::nth_element` (O(n)) instead of sorting under the lock, so `admit()`/`complete()` no longer wait behind a sort. With a full 4096-sample window, 4 worker threads and one thread probing in a loop (`build/backend/bench_rif_tracker 4 3 [single]`, median of 3 runs), admit+complete throughput rose from 79,362 to 856,328 ops/s (mixed RIF buckets) and from 82,017 to 2,787,003 ops/s (one bucket); probes/s rose from 30,286 to 64,722 and from 10,215 to 38,873.
+
+## Scheduler profiling with eBPF
+
+`scripts/sched_profile.bt` (bpftrace, raw `sched_switch`/`sched_wakeup` tracepoints with BTF casts, so no kernel headers are needed) traces every `backend_server` thread and records:
+
+- run-queue latency: time from becoming runnable (wakeup or preemption) until the thread gets a CPU;
+- off-CPU time: time from being switched out, for any reason, until switched in again (includes idle blocking);
+- on-CPU and run-queue time per backend process, to show how evenly a policy spreads work.
+
+`scripts/sched_profile.sh` runs one real-process trial (calibrated Figure 7 settings, N=9 backends, 130% load), attaches the trace when the measured trial starts (after calibration), and writes `results/sched/<policy>[-<tag>].txt` (percentiles, totals, log2 histograms and the run's request latency, summarised by `scripts/sched_summary.py`); raw traces and run output are deleted.
+
+```sh
+# as root (bpftrace needs it); the experiment itself runs as RUN_AS
+for s in 201 202 203; do for p in prequal round_robin ll_po2c; do
+  sudo RUN_AS=$USER bash scripts/sched_profile.sh $p s$s --repeat-seeds $s
+done; done
+```
+
+Measured on WSL2 (kernel 6.18, bpftrace 0.20.2) with seeds 201-203, one run per seed and policy (9 runs); each cell is the range over the three seeds. Other jobs shared the machine during the runs.
+
+| Policy | Request p99 (ms) | Run-queue p50 (µs) | Run-queue p99 (µs) | Total off-CPU (s) | Total run-queue wait (s) | CV of on-CPU time across backends |
+|---|---|---|---|---|---|---|
+| Prequal | 357-512 | 9.4-9.7 | 229-261 | 9,991-10,140 | 59.7-66.1 | 0.116-0.170 |
+| Power-of-two (`ll_po2c`) | 610-1,692 | 9.0-9.5 | 217-231 | 6,910-7,125 | 51.5-56.5 | 0.094-0.125 |
+| Round-robin | 3,798-5,327 | 9.4-22.4 | 228-273 | 7,038-7,191 | 56.7-68.2 | 0.009-0.013 |
+
+Kernel run-queue latency is about the same under all three policies (p50 near 9-10 µs, p99 near 220-270 µs; one round-robin run had p50 22 µs), so the 10x gap in request p99 does not come from backend threads waiting for a CPU. The difference shows in where the work goes: round-robin gives every backend almost the same CPU time (CV about 0.01) even while the antagonist cuts some backends' capacity, so requests queue inside those backends, while Prequal and power-of-two spread CPU time unevenly (CV 0.09-0.17), consistent with steering requests away from constrained backends. Total off-CPU time is dominated by idle threads blocking for work, so it tracks thread count and run length rather than contention; Prequal's higher figure is not extra CPU waiting.
+
 ## Limitations and future work
 
 - The paper's time-based and record-insert stale-RIF strategies (Figure 4) are not implemented.
