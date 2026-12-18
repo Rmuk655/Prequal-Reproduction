@@ -4,7 +4,7 @@ A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy 
 
 ## Results
 
-- p99 latency 88% below round-robin (1,603 ms to 196 ms) and 64% below power-of-two-choices at 130% load, measured in real-process runs (client, backend and antagonist processes over TCP).
+- p99 latency 91% below round-robin (4,668 ms to 426 ms) and 57% below power-of-two-choices (995 ms) at 130% load, mean of 3 seeds with N=9 backends, measured in real-process runs (client, backend and antagonist processes over TCP); per-seed numbers in `results/sched/`.
 - Two choices cut mean p99 by 39-74% versus one; more choices help little (`docs/experiments.md`).
 
 ## What it does
@@ -14,6 +14,25 @@ A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy 
 - Backends answer probes independently of the CPU work queue; the antagonist is a capacity controller inside the backend, not a separate executable.
 - An open-loop Poisson workload generator with ramp schedules measures latency from the scheduled arrival time.
 - `experiments/` spawns the fleet from a YAML config, runs it, and `metrics/analysis.py` produces the figures.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    CFG["experiments/run_experiment.py<br/>+ YAML config"] --> WG
+    subgraph Client process
+        WG["open-loop Poisson<br/>workload generator"] --> R["router + policy"]
+        R --- PP["async probe pool<br/>(max 16, HCL selection)"]
+    end
+    R -- "work channel (TCP)" --> WH
+    PP -- "probe channel (TCP)" --> PH
+    subgraph Backend process
+        WH["work handler"] --- RIF["RIF tracker"]
+        PH["probe handler"] --- RIF
+        AC["antagonist<br/>capacity controller"] --- WH
+    end
+    WG --> CSV["client-*.csv"] --> AN["metrics/analysis.py<br/>percentiles, figures"]
+```
 
 ## Layout
 
@@ -28,7 +47,7 @@ A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy 
 | `deploy/` | network-namespace scripts (`netns_test.sh`, `netns_crosstraffic.sh`) |
 | `tests/` | C++ unit tests (`ctest`) and Python tests (`tests/test_*.py`) |
 | `figures/`, `docs/stats/` | generated plots and run statistics |
-| `docs/` | `design.md`, `architecture.md`, `experiments.md`, `protocol.md`, `prequal-notes.md`, `slides/presentation.md` |
+| `docs/` | `design.md`, `architecture.md`, `experiments.md`, `protocol.md`, `prequal-notes.md` |
 
 ## Build and run
 
@@ -49,9 +68,9 @@ python experiments/run_experiment.py --config experiments/configs/selection_rule
 
 CMake 3.28 or newer is required (`CMakeLists.txt`). The paper-scale N=100 batch is described in `docs/experiments.md`.
 
-## Results
+## Experiments and evidence
 
-All numbers below come from `docs/experiments.md`, `docs/stats/runs.csv` and `docs/slides/presentation.md`.
+All numbers below come from `docs/experiments.md` and `docs/stats/runs.csv`.
 
 | Experiment | Where | Note |
 |---|---|---|
@@ -105,14 +124,3 @@ Kernel run-queue latency is about the same under all three policies (p50 near 9-
 ## Contributors
 
 Hari: client side (load balancer, probing, workload generator). Krishnan: server side (backend, antagonist capacity controller, server-side measurements, small-fleet runs).
-
-## Architecture sketch
-
-```text
- experiments/run_experiment.py + configs  -> spawns clients and backends
- CLIENT: workload generator -> router (policy, server state, probe pool, probe manager)
-            | work channel (queries)        | probe channel (probes)
-            v                               v
- BACKENDS: work handler (hash loop) | probe handler | health | RIF tracker | antagonist capacity controller
- results/ -> metrics/analysis.py -> latency percentiles, errors, throughput, probe overhead
-```

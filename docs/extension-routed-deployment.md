@@ -8,9 +8,9 @@
 
 ## 1. Motivation
 
-All main runs put clients and backends on `127.0.0.1`, so every backend has the same near-zero RTT. Real deployments spread replicas over racks and clusters. This extension runs the unchanged binaries across a small routed topology (modelled on the CS3530 routing lab) with different `tc netem` delays per path, and asks: when backends sit behind paths with different RTTs, does Prequal keep its advantage, and does it move load toward near backends?
+All main runs put clients and backends on `127.0.0.1`, so every backend has the same near-zero RTT. Real deployments spread replicas over racks and clusters. This extension runs the unchanged binaries across a small routed topology (modelled on a routing lab) with different `tc netem` delays per path, and asks: when backends sit behind paths with different RTTs, does Prequal keep its advantage, and does it move load toward near backends?
 
-References: Prequal paper, `ip-netns(8)`, `tc-netem(8)`, the CS3530 routing-lab assignment.
+References: Prequal paper, `ip-netns(8)`, `tc-netem(8)`, a routing-lab topology.
 
 ## 2. What already works
 
@@ -43,7 +43,7 @@ Rootless alternative (no sudo, e.g. the IITH server): run everything inside `uns
 | Script | What it does | Result |
 |---|---|---|
 | `deploy/netns_test.sh` | Builds the topology, pings, runs prequal, round_robin and RIF-only for 10 s at 200 qps with 4 real backends, deletes everything (about 40 s; `sudo bash deploy/netns_test.sh`) | Ping near/far RTT 1.3 / 20.9 ms; all requests ok; Prequal far share 0.50-0.53 (it does not prefer near backends, because the probe `latency_us` is the backend's own estimate and excludes network RTT); a RIF-only p99 of 179 ms in one run was noise (34 ms on rerun) |
-| `deploy/netns_crosstraffic.sh` | Prequal and WRR, cross-traffic off/on, seeds 301-303, 60 s at 200 qps; hping3 UDP at about 120% of the far link | Mild effect, no failures; WRR p90 24 to 79 ms, Prequal flat; link barely congested. See slide 8 of `docs/slides/presentation.md` |
+| `deploy/netns_crosstraffic.sh` | Prequal and WRR, cross-traffic off/on, seeds 301-303, 60 s at 200 qps; hping3 UDP at about 120% of the far link | Mild effect, no failures; WRR p90 24 to 79 ms, Prequal flat; link barely congested |
 | `deploy/netns_summary.py` | Per policy and condition: mean (min-max) over seeds of p50/p90/p99/p99.9 and far share | Used by the script above |
 
 With about half the queries on a path 20 ms longer, p50 jumps between the near and far latency groups, so report the mean, far share and p90/p99, not p50. Clean up an interrupted run with `sudo ip -all netns delete; for b in br1 br2 br3; do sudo ip link del $b; done`.

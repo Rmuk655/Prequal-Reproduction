@@ -125,7 +125,7 @@ class RunnerTests(unittest.TestCase):
         phases = [{"start_s": 0, "end_s": 10, "qps": 50, "policy": "prequal", "load": .7}]
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory)
-            (path / "client-0.csv").write_text("")
+            (path / "client-0.csv").write_text("scheduled_us,policy\n")  # header only: zero arrivals
             (path / "client-1.csv").write_text("scheduled_us,policy\n100000,prequal\n")
             child = unittest.mock.Mock(returncode=0)
             monitor = unittest.mock.Mock(returncode=0)
@@ -141,6 +141,11 @@ class RunnerTests(unittest.TestCase):
                                        processes, "localhost:19000", phases, 100, 201)
             args.network_monitor_seconds = 0
             (path / "client-1.csv").write_text("")
+            processes.launch.side_effect = [(child, []), (child, [])]
+            with self.assertRaisesRegex(RuntimeError, "empty metrics file \\(no header\\)"):
+                runner.execute_clients(args, path, runner.experiment_placement(args),
+                                       processes, "localhost:19000", phases, 100, 201)
+            (path / "client-1.csv").write_text("scheduled_us,policy\n")
             processes.launch.side_effect = [(child, []), (child, [])]
             with self.assertRaisesRegex(RuntimeError, "all client generators"):
                 runner.execute_clients(args, path, runner.experiment_placement(args),
@@ -540,7 +545,7 @@ assert signal.getsignal(signal.SIGTERM) is signal.default_int_handler
             def launch(self, command, cpus, log):
                 commands.append(command)
                 out = Path(command[command.index("--out") + 1])
-                out.write_text("records\n")
+                out.write_text("header\nrecords\n")
                 return Child(), command
 
         with tempfile.TemporaryDirectory() as directory:

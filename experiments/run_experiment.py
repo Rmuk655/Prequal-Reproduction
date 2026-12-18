@@ -588,11 +588,19 @@ def execute_clients(args, directory, topology, processes, endpoints, phases, alp
         path = directory / f"client-{i}.csv"
         if not path.exists():
             raise RuntimeError(f"client {i} did not create its metrics file")
+        if path.stat().st_size == 0:
+            # The generator always writes a header; a 0-byte file means it never got that far.
+            raise RuntimeError(f"client {i} wrote an empty metrics file (no header)")
 
-    # A finite Poisson stream may have zero arrivals; the aggregate must not.
+    # A finite Poisson stream may have zero arrivals (header-only file); the aggregate must not.
+    def has_data_rows(path):
+        with open(path, newline="") as stream:
+            next(stream, None)  # header
+            return any(line.strip() for line in stream)
+
     nonempty_streams = sum(
         1 for i in range(process_count)
-        if (directory / f"client-{i}.csv").stat().st_size > 0
+        if has_data_rows(directory / f"client-{i}.csv")
     )
     if nonempty_streams == 0:
         raise RuntimeError("all client generators produced empty metrics files")

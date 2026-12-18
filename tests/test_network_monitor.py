@@ -40,7 +40,7 @@ class NetworkMonitorTests(unittest.TestCase):
                                    "--server-cores", "8", "--network-monitor-seconds", "2",
                                    "--warmup-seconds", "4", "--phase-seconds", "20"])
             for i in range(args.client_processes):
-                (path / f"client-{i}.csv").write_text("nonempty\n")
+                (path / f"client-{i}.csv").write_text("header\nnonempty\n")
             child = Mock(returncode=0)
             processes = Mock()
             processes.launch.return_value = (child, [])
@@ -81,7 +81,7 @@ class NetworkMonitorTests(unittest.TestCase):
                 "--warmup-seconds", "4", "--phase-seconds", "20",
             ])
             for i in range(args.client_processes):
-                (path / f"client-{i}.csv").write_text("nonempty\n")
+                (path / f"client-{i}.csv").write_text("header\nnonempty\n")
             processes = Mock()
             processes.launch.return_value = (Mock(returncode=0), [])
             start, _ = runner.execute_clients(
