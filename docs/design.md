@@ -103,7 +103,7 @@ Source: `docs/diagrams/hcl.dot` (Graphviz; regenerate with `dot -Tpng -Gdpi=150`
 
 ## References
 
-1. B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, "Load is not what you should balance: Introducing Prequal", NSDI 2024. Local copy: `docs/paper/nsdi24-wydrowski.pdf`.
+1. B. Wydrowski, R. Kleinberg, S. M. Rumble, A. Archer, "Load is not what you should balance: Introducing Prequal", NSDI 2024. https://www.usenix.org/conference/nsdi24/presentation/wydrowski
 2. M. Mitzenmacher, "The Power of Two Choices in Randomized Load Balancing", IEEE Transactions on Parallel and Distributed Systems, 2001.
 3. L. Suresh, M. Canini, S. Schmid, A. Feldmann, "C3: Cutting Tail Latency in Cloud Data Stores via Adaptive Replica Selection", NSDI 2015.
 

@@ -1,7 +1,6 @@
 """Sequential scaled Figure 6/7 measurements, then offline network diagnostics."""
 
 import argparse
-import json
 from pathlib import Path
 import signal
 import time

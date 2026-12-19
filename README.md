@@ -1,6 +1,6 @@
 # Prequal-Reproduction
 
-A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy from the NSDI '24 paper (paper and slides in `docs/paper/`), with real client, backend and antagonist-controlled processes talking over TCP, and an experiment runner that regenerates the paper's Figure 6 and Figure 7 plus small-fleet and network-analysis experiments.
+A C++17 reproduction of Prequal, the asynchronous probing load-balancing policy from the NSDI '24 paper ([paper](https://www.usenix.org/system/files/nsdi24-wydrowski.pdf), [slides](https://www.usenix.org/system/files/nsdi24_slides-wydrowski.pdf)), with real client, backend and antagonist-controlled processes talking over TCP, and an experiment runner that regenerates the paper's Figure 6 and Figure 7 plus small-fleet and network-analysis experiments.
 
 ## Results
 
